@@ -361,8 +361,8 @@ final class VerificationCoordinator {
             if (file.retried) summary.retriedFiles++;
             if (file.state==VERIFIED) { summary.verifiedFiles++; summary.completedFiles++; }
             else if (file.state==FAILED || file.state==MISMATCH) {
-                summary.verificationFailedFiles++; summary.failedFiles++;
-                summary.failures.add(file.path+": "+file.message);
+                summary.verificationFailedFiles++;
+                summary.addFailure(file.path, file.message);
             } else summary.unverifiedFiles++;
         }
     }

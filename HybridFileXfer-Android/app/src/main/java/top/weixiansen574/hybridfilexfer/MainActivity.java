@@ -41,8 +41,6 @@ import top.weixiansen574.hybridfilexfer.listadapter.NetCardsAdapter;
 
 public class MainActivity extends AppCompatActivity implements View.OnClickListener, ServerSession.Listener {
     public static final int REQUEST_CODE_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION = 1;
-    public static final int REQUEST_CODE_TRANSFER = 2;
-    public static final int RESULT_CODE_SERVER_DISCONNECT = 1;
     private NetCardsAdapter netCardsAdapter;
     private Spinner spinnerMode;
     Button startServerBtn;
@@ -119,10 +117,10 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
             if (!session.active) {
                 startServer();
             } else {
-                disconnect(true);
+                session.stop();
             }
         } else if (id == R.id.to_transfer) {
-            startActivityForResult(new Intent(context, TransferActivity.class), REQUEST_CODE_TRANSFER);
+            startActivity(new Intent(context, TransferActivity.class));
         } else if (id == R.id.refresh) {
             if (!session.active && netCardsAdapter != null) {
                 try {
@@ -288,11 +286,6 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
         if (requestCode == REQUEST_CODE_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION && startApproved) {
             if (Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) startServer();
             else startApproved = false;
-        }
-        if (requestCode == REQUEST_CODE_TRANSFER) {
-            if (resultCode == RESULT_CODE_SERVER_DISCONNECT) {
-                disconnect(false);
-            }
         }
     }
 
@@ -517,10 +510,6 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
-    }
-
-    private void disconnect(boolean toast) {
-        session.stop();
     }
 
     @Override public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,

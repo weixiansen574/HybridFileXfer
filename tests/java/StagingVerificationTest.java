@@ -5,6 +5,8 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.*;
 import top.weixiansen574.hybridfilexfer.core.*;
 import top.weixiansen574.hybridfilexfer.jdkcore.JdkTransferFileAccess;
@@ -180,6 +182,33 @@ public final class StagingVerificationTest {
             check(!Files.exists(dir.resolve("file.bin")),"Changed sealed data is never published");
         } finally { fs.endSession(); next.endSession(); cleanup(dir); }
     }
+    private static void sealedWithoutFileKey() throws Exception {
+        Path dir=Files.createTempDirectory("hfx-no-file-key-");
+        // 在有 inode 的测试机上也走实际的无 fileKey 回退逻辑。
+        JdkTransferFileAccess fs=new JdkTransferFileAccess() {
+            @Override protected Object fileKey(BasicFileAttributes attributes) { return null; }
+        };
+        try {
+            Path target=Files.write(dir.resolve("file.bin"),OLD);
+            TransferFileAccess.Prepared p=prepare(fs,dir,"file.bin",false);
+            fill(fs,p.token,DATA); fs.seal(p.token);
+            String actual=readHash(fs,p.token);
+            Path part=java.nio.file.Paths.get(fs.stagingPath(p.token));
+            FileTime modified=Files.getLastModifiedTime(part);
+            Files.write(part,new byte[DATA.length]);
+            Files.setLastModifiedTime(part,modified);
+            rejects(()->fs.completeVerification(p.token,hash(DATA),actual),
+                    "Matching timestamps and size cannot publish bytes changed after verification");
+            fs.releaseVerification(p.token);
+            rejects(()->fs.publishUnverified(p.token),"Unchecked publication also validates the sealed generation");
+            check(Arrays.equals(OLD,Files.readAllBytes(target)),"Failed validation preserves the existing target");
+            TransferFileAccess.Prepared valid=prepare(fs,dir,"valid.bin",false);
+            fill(fs,valid.token,DATA); fs.seal(valid.token);
+            fs.completeVerification(valid.token,hash(DATA),readHash(fs,valid.token));
+            check(Arrays.equals(DATA,Files.readAllBytes(dir.resolve("valid.bin"))),
+                    "An unchanged file on a filesystem without file keys can be published");
+        } finally { fs.endSession(); cleanup(dir); }
+    }
     private static void metadataFailureKeepsCompleteCopy() throws Exception {
         Path dir=Files.createTempDirectory("hfx-retry-checkpoint-");
         final boolean[] fail={false};
@@ -320,7 +349,7 @@ public final class StagingVerificationTest {
             return;
         }
         deferredAndReadOnly(); boundedDescriptors(); retryAndSoftStop(); unverifiedPublication();
-        staleLeaseAndMutation(); metadataFailureKeepsCompleteCopy(); closeActiveHandles();
+        staleLeaseAndMutation(); sealedWithoutFileKey(); metadataFailureKeepsCompleteCopy(); closeActiveHandles();
         crossProcessReservation(); fixedKeepBothTarget(); unverifiedNameReservation(); externalDescriptorLifetime();
         crcOnlyAvoidsDeferredReservation();
         System.out.println("StagingVerificationTest: "+checks+" checks passed");

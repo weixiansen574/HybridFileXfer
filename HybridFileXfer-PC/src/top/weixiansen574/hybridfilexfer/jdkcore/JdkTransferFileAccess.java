@@ -3,8 +3,11 @@ package top.weixiansen574.hybridfilexfer.jdkcore;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import top.weixiansen574.hybridfilexfer.core.LocalTransferFileAccess;
+import top.weixiansen574.hybridfilexfer.core.TransferHashes;
 
 public class JdkTransferFileAccess extends LocalTransferFileAccess {
     @Override protected String reservationKey(File file) throws IOException {
@@ -13,11 +16,17 @@ public class JdkTransferFileAccess extends LocalTransferFileAccess {
         return File.separatorChar=='\\'?path.toLowerCase(java.util.Locale.ROOT):path;
     }
     @Override protected String fileIdentity(File file) throws IOException {
-        java.nio.file.attribute.BasicFileAttributes attributes=Files.readAttributes(file.toPath(),
-                java.nio.file.attribute.BasicFileAttributes.class,java.nio.file.LinkOption.NOFOLLOW_LINKS);
-        Object key=attributes.fileKey();
-        // Windows 下 BasicFileAttributes.fileKey() 返回 null，改用创建时间、修改时间、大小与规范路径组合标识文件。
-        return key!=null?key.toString():"timestamps:"+attributes.creationTime()+":"+attributes.lastModifiedTime();
+        BasicFileAttributes attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class,
+                LinkOption.NOFOLLOW_LINKS);
+        Object key = fileKey(attributes);
+        if (key != null) return key.toString();
+        // 无底层文件标识时，即使路径、大小和时间戳都未变，也要检查封存的内容。
+        String metadata = reservationKey(file) + "\n" + attributes.size() + "\n"
+                + attributes.creationTime() + "\n" + attributes.lastModifiedTime();
+        return "fallback:" + TransferHashes.text(metadata) + ":" + hashLocal(file, attributes.size());
+    }
+    protected Object fileKey(BasicFileAttributes attributes) {
+        return attributes.fileKey();
     }
     @Override protected boolean sameFile(File first,File second) throws IOException {
         return Files.isSameFile(first.toPath(),second.toPath());

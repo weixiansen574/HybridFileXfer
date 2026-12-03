@@ -637,7 +637,7 @@ public abstract class LocalTransferFileAccess implements TransferFileAccess {
         if (s.retiring) throw new IOException("Staging session is closing");
         return s;
     }
-    private String hashLocal(File file,long length) throws IOException {
+    protected final String hashLocal(File file,long length) throws IOException {
         try (FileInputStream in=new FileInputStream(file)) {
             return TransferHashes.hash(in.getChannel(),length,() -> cancellationRequested);
         }

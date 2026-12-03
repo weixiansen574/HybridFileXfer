@@ -9,6 +9,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import top.weixiansen574.hybridfilexfer.core.HFXService;
 import top.weixiansen574.nio.DataByteChannel;
 
 /** 基于配对码的双向认证握手、数据通道会话绑定以及每个连接的派生密钥生成。 */
@@ -49,7 +50,8 @@ public final class Pairing {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key, "HmacSHA256"));
-            mac.update(("HybridFileXfer/400/" + purpose + "\0").getBytes(StandardCharsets.UTF_8));
+            mac.update(("HybridFileXfer/" + HFXService.VERSION_CODE + "/" + purpose + "\0")
+                    .getBytes(StandardCharsets.UTF_8));
             for (byte[] field : fields) mac.update(field);
             return mac.doFinal();
         } catch (GeneralSecurityException e) {

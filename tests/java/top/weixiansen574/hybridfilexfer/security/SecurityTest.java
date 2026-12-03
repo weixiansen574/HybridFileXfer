@@ -7,8 +7,12 @@ import java.nio.ByteBuffer;
 import java.nio.channels.ByteChannel;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.concurrent.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import top.weixiansen574.nio.DataByteChannel;
 
 /** 配对密钥派生、AES-GCM 加密记录层及篡改/截断防护测试。 */
@@ -107,6 +111,43 @@ public final class SecurityTest {
         @Override public void close() { open = false; }
     }
 
+    private static void pairingDomain401() throws Exception {
+        MemoryWire wire = new MemoryWire();
+        wire.input = new byte[33]; // 32-byte server nonce, then rejection to end the exchange.
+        try {
+            Pairing.client(new DataByteChannel(wire), SECRET);
+            throw new AssertionError("Client ignored rejection");
+        } catch (AuthenticationException expected) {
+            byte[] response = wire.output.toByteArray();
+            check(response.length == 64, "Client writes a nonce and a proof");
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+            mac.update("HybridFileXfer/401/client-proof\0".getBytes(StandardCharsets.UTF_8));
+            mac.update(wire.input, 0, 32);
+            mac.update(response, 0, 32);
+            check(Arrays.equals(mac.doFinal(), Arrays.copyOfRange(response, 32, 64)),
+                    "Client proof uses the protocol 401 domain");
+        }
+    }
+
+    private static void recordDomain401() throws Exception {
+        // Independent AES-GCM vectors: zero key/salt, sequence 0, plaintext "HFX".
+        byte[] key = new byte[16], salt = new byte[4];
+        ByteBuffer plain = ByteBuffer.wrap("HFX".getBytes(StandardCharsets.US_ASCII));
+        MemoryWire wire = new MemoryWire();
+        SecureRecordChannel channel = new SecureRecordChannel(wire, key, key, salt, salt);
+        channel.write(plain);
+        check(Arrays.equals(wire.output.toByteArray(), Base64.getDecoder().decode(
+                "AAAAE0vOgnSriaEmM7DRNLYesiJTfdg=")), "Record authenticates 401 and sequence");
+        wire.input = Base64.getDecoder().decode("AAAAE0vOgplEBVxKplfT95TkSxeS3Zc=");
+        try {
+            channel.read(ByteBuffer.allocate(3));
+            throw new AssertionError("Record authenticated under 400 was accepted");
+        } catch (IOException expected) {
+            check(!wire.isOpen(), "Wrong protocol domain closes the channel");
+        }
+    }
+
     private static void corruptionAndFragmentation() throws Exception {
         byte[] key = new byte[16], salt = new byte[4];
         Arrays.fill(key, (byte) 23);
@@ -157,6 +198,8 @@ public final class SecurityTest {
         check(Pairing.newSecret().length() == 20, "Random pairing code");
         try { Pairing.validateSecret("1234"); throw new AssertionError("Short code accepted"); }
         catch (IllegalArgumentException expected) { assertions++; }
+        pairingDomain401();
+        recordDomain401();
         pairedRoundTrip();
         wrongCode();
         corruptionAndFragmentation();

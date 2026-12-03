@@ -8,6 +8,7 @@ import java.security.GeneralSecurityException;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import top.weixiansen574.hybridfilexfer.core.HFXService;
 
 /**
  * 基于 AES-GCM 的加密记录通道，收发方向使用各自独立的派生密钥与隐式递增序号。
@@ -36,7 +37,7 @@ public final class SecureRecordChannel implements ByteChannel {
             byte[] nonce = ByteBuffer.allocate(12).put(salt, 0, 4).putLong(sequence).array();
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, nonce));
-            cipher.updateAAD(ByteBuffer.allocate(12).putInt(400).putLong(sequence).array());
+            cipher.updateAAD(ByteBuffer.allocate(12).putInt(HFXService.VERSION_CODE).putLong(sequence).array());
             return cipher.doFinal(input);
         } catch (GeneralSecurityException e) {
             try { close(); } catch (IOException ignored) { }

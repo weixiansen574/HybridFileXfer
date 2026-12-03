@@ -99,7 +99,7 @@ public final class ReliableTransfer {
     private void phase(String phase) { notifySafely(() -> callback.onPhase(phase)); }
     private void result(String path,String status,String message) { notifySafely(() -> callback.onFileResult(path,status,message)); }
     private void failed(String path,String message) {
-        synchronized(summary) { summary.failedFiles++; summary.failures.add(path+": "+message); }
+        summary.addFailure(path, message);
         result(path,"failed",message);
     }
     private void recordWarning(String path,String warning) {

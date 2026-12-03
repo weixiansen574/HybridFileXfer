@@ -421,6 +421,30 @@ public final class TransferVerificationTest {
             f.equal("healthy.bin","healthy.bin"); f.reusable();
         }
     }
+    private static void boundedFailureSummary() throws Exception {
+        try (Fixture f = new Fixture()) {
+            // 把长路径放在第一条，确保路径与异常消息拼接后的整条明细也受到长度限制。
+            String segment = String.join("", Collections.nCopies(180, "x"));
+            String missing = String.join("/", Collections.nCopies(4, segment));
+            f.names.add(missing);
+            for (int i = 0; i < 100; i++) f.names.add("missing-" + i);
+            f.file("repair.bin", 1024);
+            f.targetFs.hashIo = true;
+            f.run(options(true), options(true), 1);
+            for (TransferSummary summary : Arrays.asList(f.send.summary, f.receive.summary)) {
+                check(summary.failedFiles == 102 && summary.verificationFailedFiles == 1 && !summary.isSuccessful(),
+                        "The total must include all 101 transfer failures and the final hash failure");
+                check(summary.failures.size() == 100, "The two failure paths must share one bounded list");
+                check(summary.failures.get(0).length() == 1024
+                                && summary.failures.get(0).startsWith(f.source.resolve(missing).toString()),
+                        "The first failure must retain the truncated path and message");
+                check(summary.failures.get(98).contains("missing-97")
+                                && summary.failures.get(99).contains("omitted"),
+                        "Overflow must preserve the earlier details and mark the omission");
+            }
+            f.reusable();
+        }
+    }
     private static void oneSidedSha(boolean sender) throws Exception {
         try (Fixture f=new Fixture()) {
             f.file("selected.bin",1024); f.run(options(sender),options(!sender),1);
@@ -465,6 +489,7 @@ public final class TransferVerificationTest {
         stopHash(true,false); stopHash(false,false); stopHash(true,true); stopHash(false,true);
         stopRetry(true); stopRetry(false);
         ioFailureAndSourceChange(false); ioFailureAndSourceChange(true);
+        boundedFailureSummary();
         oneSidedSha(true); oneSidedSha(false);
         stopThenDisconnect();
         uninterruptibleHashOpenFailsConnection();
