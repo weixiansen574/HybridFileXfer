@@ -621,6 +621,208 @@ public class ProtocolV4LoopbackTest {
         }
     }
 
+    @Test(timeout = 20000)
+    public void testClientClosesEstablishedDataSocketsWhenCommitAckEofs() throws Exception {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "commit-ack-eof-server");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try (ServerSocket listener = new ServerSocket(0, 2, loopback)) {
+            listener.setSoTimeout(5000);
+            TestClient client = new TestClient("127.0.0.1", listener.getLocalPort(),
+                    tempFolder.newFolder("commit-ack-eof-client").getAbsolutePath());
+            Future<Void> server = executor.submit(() -> {
+                try (Socket control = listener.accept()) {
+                    control.setSoTimeout(5000);
+                    DataInputStream in = new DataInputStream(control.getInputStream());
+                    DataOutputStream out = new DataOutputStream(control.getOutputStream());
+                    byte[] magic = new byte[ProtocolConstants.MAGIC_CONTROL_BYTES.length];
+                    in.readFully(magic);
+                    assertArrayEquals(ProtocolConstants.MAGIC_CONTROL_BYTES, magic);
+                    assertEquals(ProtocolConstants.VERSION_CODE, in.readInt());
+                    assertTrue((in.readInt() & ProtocolConstants.CAP_DECOUPLED_DATA_RAILS) != 0);
+                    in.readUTF();
+                    in.readFully(new byte[ProtocolConstants.NONCE_LENGTH]);
+                    in.readUnsignedByte();
+                    byte[] token = HmacAuth.generateRandomBytes(ProtocolConstants.SESSION_TOKEN_LENGTH);
+                    out.writeBoolean(true);
+                    out.writeInt(ProtocolConstants.VERSION_CODE);
+                    out.writeInt(ProtocolConstants.ALL_V4_5_CAPS);
+                    out.writeBoolean(false);
+                    out.write(token);
+                    out.writeInt(ProtocolConstants.DEFAULT_BLOCK_SIZE);
+                    out.writeInt(1);
+                    out.writeUTF("wlan0");
+                    out.writeByte(RailType.WIFI.code);
+                    out.writeByte(1);
+                    out.writeByte(loopback.getAddress().length);
+                    out.write(loopback.getAddress());
+                    out.writeByte(0);
+                    out.flush();
+                    try (Socket data = listener.accept()) {
+                        data.setSoTimeout(2000);
+                        byte[] helloBytes = new byte[ProtocolConstants.DATA_HELLO_LENGTH];
+                        new DataInputStream(data.getInputStream()).readFully(helloBytes);
+                        DataChannelHandshake.DataHello hello =
+                                DataChannelHandshake.decodeClientHello(ByteBuffer.wrap(helloBytes));
+                        assertArrayEquals(token, hello.sessionToken);
+                        assertEquals(0, hello.railId);
+                        assertEquals(0, hello.streamIndex);
+                        data.getOutputStream().write(DataChannelHandshake.ACK_OK);
+                        data.getOutputStream().flush();
+                        assertTrue("Client must submit its commit summary", in.readBoolean());
+                        assertEquals("One authenticated data stream must be established", 1, in.readInt());
+                        assertEquals("No data rail may be degraded", 0, in.readInt());
+                        long abortedAt = System.nanoTime();
+                        // All client bytes were consumed; omit only the final server commit ACK.
+                        control.close();
+                        try {
+                            assertEquals("Uncommitted data socket must reach EOF", -1,
+                                    data.getInputStream().read());
+                        } catch (SocketException expected) {
+                            // Client cleanup may reset the peer instead of delivering FIN.
+                        }
+                        assertTrue("Uncommitted data socket must close within 2000 ms",
+                                System.nanoTime() - abortedAt <= TimeUnit.MILLISECONDS.toNanos(2000));
+                    }
+                }
+                return null;
+            });
+            try {
+                assertFalse("Commit ACK EOF must fail connect", client.connect(new RecordingConnectCallback()));
+                // Observe peer closure before explicit client teardown, which could otherwise hide a leak.
+                server.get(8, TimeUnit.SECONDS);
+                assertFalse(client.hasActiveDataRails());
+                assertTrue("No data connections may remain", client.connections == null || client.connections.isEmpty());
+                assertEquals(0, client.getAllocatedBufferCount());
+            } finally {
+                client.disconnectGracefully();
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue("Fake server must terminate", executor.awaitTermination(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void testClientClosesInterruptedDecoupledDataHandshake() throws Exception {
+        assertInterruptedDataHandshakeCloses(ProtocolConstants.ALL_V4_5_CAPS);
+    }
+
+    @Test
+    public void testClientClosesInterruptedLegacyParallelDataHandshake() throws Exception {
+        assertInterruptedDataHandshakeCloses(ProtocolConstants.ALL_V4_CAPS);
+    }
+
+    private void assertInterruptedDataHandshakeCloses(int capabilities) throws Exception {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        CountDownLatch helloReceived = new CountDownLatch(1);
+        CountDownLatch releaseAck = new CountDownLatch(1);
+        AtomicReference<Thread> connectingThread = new AtomicReference<>();
+        AtomicBoolean interruptPreserved = new AtomicBoolean();
+        long[] interruptedAt = new long[1];
+        ExecutorService executor = Executors.newFixedThreadPool(2, task -> {
+            Thread thread = new Thread(task, "interrupted-handshake-test");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try (ServerSocket listener = new ServerSocket(0, 2, loopback)) {
+            listener.setSoTimeout(5000);
+            TestClient client = new TestClient("127.0.0.1", listener.getLocalPort(),
+                    tempFolder.newFolder().getAbsolutePath());
+            client.setClientCapabilities(capabilities);
+            Future<Void> server = executor.submit(() -> {
+                try (Socket control = listener.accept()) {
+                    control.setSoTimeout(5000);
+                    DataInputStream in = new DataInputStream(control.getInputStream());
+                    DataOutputStream out = new DataOutputStream(control.getOutputStream());
+                    byte[] magic = new byte[ProtocolConstants.MAGIC_CONTROL_BYTES.length];
+                    in.readFully(magic);
+                    assertArrayEquals(ProtocolConstants.MAGIC_CONTROL_BYTES, magic);
+                    assertEquals(ProtocolConstants.VERSION_CODE, in.readInt());
+                    assertEquals(capabilities, in.readInt());
+                    in.readUTF();
+                    in.readFully(new byte[ProtocolConstants.NONCE_LENGTH]);
+                    in.readUnsignedByte();
+                    byte[] token = HmacAuth.generateRandomBytes(ProtocolConstants.SESSION_TOKEN_LENGTH);
+                    out.writeBoolean(true);
+                    out.writeInt(ProtocolConstants.VERSION_CODE);
+                    out.writeInt(capabilities);
+                    out.writeBoolean(false);
+                    out.write(token);
+                    out.writeInt(ProtocolConstants.DEFAULT_BLOCK_SIZE);
+                    out.writeInt(1);
+                    out.writeUTF("wlan0");
+                    out.writeByte(RailType.WIFI.code);
+                    out.writeByte(1);
+                    out.writeByte(loopback.getAddress().length);
+                    out.write(loopback.getAddress());
+                    out.writeByte(0);
+                    out.flush();
+                    try (Socket data = listener.accept()) {
+                        data.setSoTimeout(2000);
+                        byte[] helloBytes = new byte[ProtocolConstants.DATA_HELLO_LENGTH];
+                        new DataInputStream(data.getInputStream()).readFully(helloBytes);
+                        DataChannelHandshake.DataHello hello =
+                                DataChannelHandshake.decodeClientHello(ByteBuffer.wrap(helloBytes));
+                        assertArrayEquals(token, hello.sessionToken);
+                        assertEquals(0, hello.railId);
+                        assertEquals(0, hello.streamIndex);
+                        helloReceived.countDown();
+                        assertTrue("Test must release delayed ACK", releaseAck.await(5, TimeUnit.SECONDS));
+                        Thread.sleep(100);
+                        try {
+                            data.getOutputStream().write(DataChannelHandshake.ACK_OK);
+                            data.getOutputStream().flush();
+                            assertEquals("Interrupted data socket must reach EOF", -1,
+                                    data.getInputStream().read());
+                        } catch (SocketException expected) {
+                            // Aborted clients may reset the socket before the delayed ACK is written.
+                        }
+                        assertTrue("Interrupted data socket must close within 2000 ms",
+                                System.nanoTime() - interruptedAt[0] <= TimeUnit.MILLISECONDS.toNanos(2000));
+                        try {
+                            assertEquals("Interrupted control socket must reach EOF", -1, in.read());
+                        } catch (SocketException expected) {
+                            // Closing control may deliver a reset instead of FIN.
+                        }
+                    }
+                }
+                return null;
+            });
+            Future<Boolean> connected = executor.submit(() -> {
+                connectingThread.set(Thread.currentThread());
+                try {
+                    return client.connect(new RecordingConnectCallback());
+                } finally {
+                    interruptPreserved.set(Thread.currentThread().isInterrupted());
+                }
+            });
+            try {
+                assertTrue("Data handshake must be in flight", helloReceived.await(5, TimeUnit.SECONDS));
+                interruptedAt[0] = System.nanoTime();
+                connectingThread.get().interrupt();
+                releaseAck.countDown();
+                assertFalse("Interrupted handshake must fail connect", connected.get(2, TimeUnit.SECONDS));
+                assertTrue("Connect must preserve interrupt status", interruptPreserved.get());
+                // Verify peer closure before explicit teardown can conceal leaked sockets.
+                server.get(3, TimeUnit.SECONDS);
+                assertFalse(client.hasActiveDataRails());
+                assertTrue("No data connections may remain", client.connections == null || client.connections.isEmpty());
+                assertEquals(0, client.getAllocatedBufferCount());
+            } finally {
+                releaseAck.countDown();
+                connected.cancel(true);
+                client.disconnectGracefully();
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue("Handshake test workers must terminate", executor.awaitTermination(2, TimeUnit.SECONDS));
+        }
+    }
+
     private static void authenticateFirstDataRail(Socket control, Socket data, int port) throws Exception {
         control.setSoTimeout(5000);
         DataOutputStream out = new DataOutputStream(control.getOutputStream());

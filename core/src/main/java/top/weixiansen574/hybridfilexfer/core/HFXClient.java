@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -208,6 +209,8 @@ public abstract class HFXClient extends HFXService {
         this.adbRailFailedWithNonAdbAlternatives = false;
         this.lastAdbRailFailureReason = null;
         SocketChannel controlSocket = null;
+        List<TransferConnection> pendingConnections = null;
+        boolean connectSucceeded = false;
         try {
             callback.onConnectingControlChannel(serverControllerAddress, serverPort);
             controlSocket = SocketChannel.open();
@@ -365,6 +368,7 @@ public abstract class HFXClient extends HFXService {
 
                 List<TransferConnection> established = connectDataChannelsDecoupled(
                         rails, effectiveBinds, skipRail, sessionToken, degradedList, callback);
+                pendingConnections = established;
 
                 // Atomic zero-retry L3 commit summary over L2 control channel
                 ctChannel.writeBoolean(true);
@@ -411,6 +415,8 @@ public abstract class HFXClient extends HFXService {
                     distinctNames.add(connection.iName);
                 }
                 callback.onConnectSuccess(new ArrayList<>(distinctNames));
+                connectSucceeded = true;
+                pendingConnections = null;
                 return true;
             }
 
@@ -450,6 +456,7 @@ public abstract class HFXClient extends HFXService {
                 closeQuietly(ctChannel);
                 return false;
             }
+            pendingConnections = established;
             connections = established;
             degradedRails = Collections.emptyList();
             negotiatedRails = Collections.unmodifiableList(rails);
@@ -499,6 +506,8 @@ public abstract class HFXClient extends HFXService {
                 distinctNames.add(connection.iName);
             }
             callback.onConnectSuccess(new ArrayList<>(distinctNames));
+            connectSucceeded = true;
+            pendingConnections = null;
             return true;
         } catch (IOException e) {
             closeAllConnections();
@@ -508,6 +517,11 @@ public abstract class HFXClient extends HFXService {
             }
             callback.onConnectControlFailed();
             return false;
+        } finally {
+            if (!connectSucceeded) {
+                closeConnectionsList(pendingConnections);
+                freeBuffers();
+            }
         }
     }
 
@@ -529,7 +543,7 @@ public abstract class HFXClient extends HFXService {
             boolean[] skipRail,
             final byte[] sessionToken,
             List<DegradedRailRecord> degradedOut,
-            final ConnectServerCallback callback) {
+            final ConnectServerCallback callback) throws IOException {
         int candidateStreams = 0;
         for (int i = 0; i < rails.size(); i++) {
             if (!skipRail[i]) {
@@ -555,90 +569,129 @@ public abstract class HFXClient extends HFXService {
             }
         });
 
+        final AtomicBoolean aborted = new AtomicBoolean(false);
+        final ConcurrentLinkedQueue<SocketChannel> openedChannels = new ConcurrentLinkedQueue<>();
         List<Future<StreamAttemptResult>> futures = new ArrayList<>(candidateStreams);
-        for (int railId = 0; railId < rails.size(); railId++) {
-            if (skipRail[railId]) {
-                continue;
-            }
-            final int rId = railId;
-            final ServerNetInterface rail = rails.get(railId);
-            final InetAddress effectiveBind = effectiveBinds.get(railId);
-            for (int sIdx = 0; sIdx < rail.streamCount; sIdx++) {
-                final int streamIdx = sIdx;
-                futures.add(executor.submit(new Callable<StreamAttemptResult>() {
-                    @Override
-                    public StreamAttemptResult call() {
-                        SocketChannel sc = null;
-                        try {
-                            sc = SocketChannel.open();
-                            SocketTuner.tune(sc);
-                            if (effectiveBind != null) {
-                                sc.bind(new InetSocketAddress(effectiveBind, 0));
-                            }
-                            sc.socket().connect(
-                                    new InetSocketAddress(rail.address, resolveDataChannelPort(rail)),
-                                    connectTimeoutMs);
-                            DataChannelHandshake.writeClientHelloAndAwaitAck(
-                                    sc, sessionToken, rId, streamIdx, Math.max(connectTimeoutMs, 2000));
-                            return new StreamAttemptResult(rId, new TransferConnection(
-                                    rId, streamIdx, rail.name, rail.railType, new DataByteChannel(sc)), null);
-                        } catch (Exception e) {
-                            closeQuietly(sc);
-                            return new StreamAttemptResult(rId, null, e);
-                        }
-                    }
-                }));
-            }
-        }
-        executor.shutdown();
-
         Map<Integer, List<TransferConnection>> perRailConns = new HashMap<>();
         Map<Integer, Exception> perRailError = new HashMap<>();
-        for (Future<StreamAttemptResult> f : futures) {
-            try {
-                StreamAttemptResult res = f.get();
-                if (res.connection != null) {
-                    List<TransferConnection> list = perRailConns.get(res.railId);
-                    if (list == null) {
-                        list = new ArrayList<>();
-                        perRailConns.put(res.railId, list);
-                    }
-                    list.add(res.connection);
-                } else if (res.error != null && !perRailError.containsKey(res.railId)) {
-                    perRailError.put(res.railId, res.error);
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (ExecutionException ignored) {
-            }
-        }
-
         List<TransferConnection> established = new ArrayList<>();
-        for (int railId = 0; railId < rails.size(); railId++) {
-            if (skipRail[railId]) {
-                continue;
+        boolean handedOff = false;
+        try {
+            for (int railId = 0; railId < rails.size(); railId++) {
+                if (skipRail[railId]) {
+                    continue;
+                }
+                final int rId = railId;
+                final ServerNetInterface rail = rails.get(railId);
+                final InetAddress effectiveBind = effectiveBinds.get(railId);
+                for (int sIdx = 0; sIdx < rail.streamCount; sIdx++) {
+                    final int streamIdx = sIdx;
+                    futures.add(executor.submit(new Callable<StreamAttemptResult>() {
+                        @Override
+                        public StreamAttemptResult call() {
+                            SocketChannel sc = null;
+                            try {
+                                if (aborted.get()) {
+                                    throw new IOException("Data channel connect aborted");
+                                }
+                                sc = SocketChannel.open();
+                                openedChannels.add(sc);
+                                if (aborted.get()) {
+                                    throw new IOException("Data channel connect aborted");
+                                }
+                                SocketTuner.tune(sc);
+                                if (effectiveBind != null) {
+                                    sc.bind(new InetSocketAddress(effectiveBind, 0));
+                                }
+                                sc.socket().connect(
+                                        new InetSocketAddress(rail.address, resolveDataChannelPort(rail)),
+                                        connectTimeoutMs);
+                                DataChannelHandshake.writeClientHelloAndAwaitAck(
+                                        sc, sessionToken, rId, streamIdx, Math.max(connectTimeoutMs, 2000));
+                                if (aborted.get()) {
+                                    throw new IOException("Data channel connect aborted");
+                                }
+                                return new StreamAttemptResult(rId, new TransferConnection(
+                                        rId, streamIdx, rail.name, rail.railType, new DataByteChannel(sc)), null);
+                            } catch (Exception e) {
+                                closeQuietly(sc);
+                                return new StreamAttemptResult(rId, null, e);
+                            }
+                        }
+                    }));
+                }
             }
-            ServerNetInterface rail = rails.get(railId);
-            List<TransferConnection> conns = perRailConns.get(railId);
-            Exception err = perRailError.get(railId);
-            if (err == null && conns != null && conns.size() == rail.streamCount) {
-                established.addAll(conns);
-            } else {
-                closeConnectionsList(conns);
-                String reasonCode = isAdbRail(rail) ? "ADB_DEVICE_UNAVAILABLE" : "DATA_RAIL_UNREACHABLE";
-                String detail = err != null && err.getMessage() != null ? err.getMessage() : "Data rail connect failed";
-                degradedOut.add(new DegradedRailRecord(
-                        railId,
-                        rail.name,
-                        rail.railType,
-                        rail.address != null ? rail.address.getHostAddress() : null,
-                        effectiveBinds.get(railId) != null ? effectiveBinds.get(railId).getHostAddress() : null,
-                        rail.streamCount,
-                        reasonCode,
-                        detail));
+            executor.shutdown();
+
+            for (Future<StreamAttemptResult> f : futures) {
+                try {
+                    StreamAttemptResult res = f.get();
+                    if (res.connection != null) {
+                        List<TransferConnection> list = perRailConns.get(res.railId);
+                        if (list == null) {
+                            list = new ArrayList<>();
+                            perRailConns.put(res.railId, list);
+                        }
+                        list.add(res.connection);
+                    } else if (res.error != null && !perRailError.containsKey(res.railId)) {
+                        perRailError.put(res.railId, res.error);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Data channel connect interrupted", e);
+                } catch (ExecutionException e) {
+                    throw new IOException("Data channel worker failed", e.getCause());
+                }
+            }
+
+            for (int railId = 0; railId < rails.size(); railId++) {
+                if (skipRail[railId]) {
+                    continue;
+                }
+                ServerNetInterface rail = rails.get(railId);
+                List<TransferConnection> conns = perRailConns.get(railId);
+                Exception err = perRailError.get(railId);
+                if (err == null && conns != null && conns.size() == rail.streamCount) {
+                    established.addAll(conns);
+                } else {
+                    closeConnectionsList(conns);
+                    String reasonCode = isAdbRail(rail) ? "ADB_DEVICE_UNAVAILABLE" : "DATA_RAIL_UNREACHABLE";
+                    String detail = err != null && err.getMessage() != null ? err.getMessage() : "Data rail connect failed";
+                    degradedOut.add(new DegradedRailRecord(
+                            railId,
+                            rail.name,
+                            rail.railType,
+                            rail.address != null ? rail.address.getHostAddress() : null,
+                            effectiveBinds.get(railId) != null ? effectiveBinds.get(railId).getHostAddress() : null,
+                            rail.streamCount,
+                            reasonCode,
+                            detail));
+                }
+            }
+            handedOff = true;
+            return established;
+        } finally {
+            if (!handedOff) {
+                abortDataChannelAttempts(aborted, futures, executor, openedChannels);
+                for (List<TransferConnection> conns : perRailConns.values()) {
+                    closeConnectionsList(conns);
+                }
+                closeConnectionsList(established);
             }
         }
-        return established;
+    }
+
+    private static void abortDataChannelAttempts(AtomicBoolean aborted,
+            List<? extends Future<?>> futures, ExecutorService executor,
+            ConcurrentLinkedQueue<SocketChannel> openedChannels) {
+        aborted.set(true);
+        for (Future<?> future : futures) {
+            future.cancel(true);
+        }
+        executor.shutdownNow();
+        for (SocketChannel channel : openedChannels) {
+            closeQuietly(channel);
+        }
     }
 
     private static void closeConnectionsList(List<TransferConnection> list) {
@@ -667,6 +720,8 @@ public abstract class HFXClient extends HFXService {
 
         int poolSize = Math.min(totalStreams, 16);
         ExecutorService executor = Executors.newFixedThreadPool(poolSize);
+        final AtomicBoolean aborted = new AtomicBoolean(false);
+        final ConcurrentLinkedQueue<SocketChannel> openedChannels = new ConcurrentLinkedQueue<>();
         List<Future<TransferConnection>> futures = new ArrayList<>(totalStreams);
         final AtomicReference<String> firstFailedRail = new AtomicReference<>(null);
         final AtomicReference<InetAddress> firstFailedAddr = new AtomicReference<>(null);
@@ -674,84 +729,94 @@ public abstract class HFXClient extends HFXService {
         final AtomicBoolean adbRailFailed = new AtomicBoolean(false);
         final AtomicBoolean nonAdbRailFailed = new AtomicBoolean(false);
 
-        for (int railId = 0; railId < rails.size(); railId++) {
-            final int rId = railId;
-            final ServerNetInterface rail = rails.get(railId);
-            final InetAddress effectiveBind = effectiveBinds.get(railId);
-            for (int sIdx = 0; sIdx < rail.streamCount; sIdx++) {
-                final int streamIdx = sIdx;
-                futures.add(executor.submit(new Callable<TransferConnection>() {
-                    @Override
-                    public TransferConnection call() throws Exception {
-                        SocketChannel sc = null;
-                        try {
-                            sc = SocketChannel.open();
-                            SocketTuner.tune(sc);
-                            if (effectiveBind != null) {
-                                sc.bind(new InetSocketAddress(effectiveBind, 0));
-                            }
-                            sc.socket().connect(
-                                    new InetSocketAddress(rail.address, serverPort),
-                                    ProtocolConstants.SOCKET_CONNECT_TIMEOUT_MS);
-                            DataChannelHandshake.writeClientHelloAndAwaitAck(
-                                    sc, sessionToken, rId, streamIdx, ProtocolConstants.DATA_HANDSHAKE_TIMEOUT_MS);
-                            return new TransferConnection(
-                                    rId, streamIdx, rail.name, rail.railType, new DataByteChannel(sc));
-                        } catch (Exception e) {
-                            closeQuietly(sc);
-                            if (isAdbRail(rail)) {
-                                adbRailFailed.set(true);
-                            } else {
-                                nonAdbRailFailed.set(true);
-                            }
-                            if (firstFailedRail.compareAndSet(null, rail.name)) {
-                                firstFailedAddr.set(rail.address);
-                                firstError.set(e);
-                            }
-                            throw e;
-                        }
-                    }
-                }));
-            }
-        }
-
-        executor.shutdown();
         List<TransferConnection> result = new ArrayList<>(totalStreams);
-        boolean failed = false;
-        for (Future<TransferConnection> future : futures) {
-            try {
-                result.add(future.get());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                failed = true;
-                nonAdbRailFailed.set(true);
-                if (firstFailedRail.compareAndSet(null, "INTERRUPTED")) {
-                    firstError.set(e);
+        boolean handedOff = false;
+        try {
+            for (int railId = 0; railId < rails.size(); railId++) {
+                final int rId = railId;
+                final ServerNetInterface rail = rails.get(railId);
+                final InetAddress effectiveBind = effectiveBinds.get(railId);
+                for (int sIdx = 0; sIdx < rail.streamCount; sIdx++) {
+                    final int streamIdx = sIdx;
+                    futures.add(executor.submit(new Callable<TransferConnection>() {
+                        @Override
+                        public TransferConnection call() throws Exception {
+                            SocketChannel sc = null;
+                            try {
+                                if (aborted.get()) {
+                                    throw new IOException("Data channel connect aborted");
+                                }
+                                sc = SocketChannel.open();
+                                openedChannels.add(sc);
+                                if (aborted.get()) {
+                                    throw new IOException("Data channel connect aborted");
+                                }
+                                SocketTuner.tune(sc);
+                                if (effectiveBind != null) {
+                                    sc.bind(new InetSocketAddress(effectiveBind, 0));
+                                }
+                                sc.socket().connect(
+                                        new InetSocketAddress(rail.address, serverPort),
+                                        ProtocolConstants.SOCKET_CONNECT_TIMEOUT_MS);
+                                DataChannelHandshake.writeClientHelloAndAwaitAck(
+                                        sc, sessionToken, rId, streamIdx, ProtocolConstants.DATA_HANDSHAKE_TIMEOUT_MS);
+                                if (aborted.get()) {
+                                    throw new IOException("Data channel connect aborted");
+                                }
+                                return new TransferConnection(
+                                        rId, streamIdx, rail.name, rail.railType, new DataByteChannel(sc));
+                            } catch (Exception e) {
+                                closeQuietly(sc);
+                                if (isAdbRail(rail)) {
+                                    adbRailFailed.set(true);
+                                } else {
+                                    nonAdbRailFailed.set(true);
+                                }
+                                if (firstFailedRail.compareAndSet(null, rail.name)) {
+                                    firstFailedAddr.set(rail.address);
+                                    firstError.set(e);
+                                }
+                                throw e;
+                            }
+                        }
+                    }));
                 }
-            } catch (ExecutionException e) {
-                failed = true;
             }
-        }
 
-        if (failed) {
-            for (TransferConnection conn : result) {
+            executor.shutdown();
+            boolean failed = false;
+            for (Future<TransferConnection> future : futures) {
                 try {
-                    conn.close();
-                } catch (IOException ignored) {
+                    result.add(future.get());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Data channel connect interrupted", e);
+                } catch (ExecutionException e) {
+                    failed = true;
                 }
             }
-            String failedName = firstFailedRail.get() != null ? firstFailedRail.get() : "unknown";
-            InetAddress failedAddr = firstFailedAddr.get();
-            Exception ex = firstError.get() != null ? firstError.get() : new IOException("Data channel connect failed");
-            if (adbRailFailed.get() && !nonAdbRailFailed.get() && hasNonAdbRail) {
-                this.adbRailFailedWithNonAdbAlternatives = true;
-                this.lastAdbRailFailureReason = ex.getMessage();
+
+            if (failed) {
+                closeConnectionsList(result);
+                String failedName = firstFailedRail.get() != null ? firstFailedRail.get() : "unknown";
+                InetAddress failedAddr = firstFailedAddr.get();
+                Exception ex = firstError.get() != null ? firstError.get() : new IOException("Data channel connect failed");
+                if (adbRailFailed.get() && !nonAdbRailFailed.get() && hasNonAdbRail) {
+                    this.adbRailFailedWithNonAdbAlternatives = true;
+                    this.lastAdbRailFailureReason = ex.getMessage();
+                }
+                callback.onConnectTransferChannelFailed(failedName, failedAddr, ex);
+                abortHandshakeAndAwaitServerClose(ctChannel, controlSocket, failedName);
+                return null;
             }
-            callback.onConnectTransferChannelFailed(failedName, failedAddr, ex);
-            abortHandshakeAndAwaitServerClose(ctChannel, controlSocket, failedName);
-            return null;
+            handedOff = true;
+            return result;
+        } finally {
+            if (!handedOff) {
+                abortDataChannelAttempts(aborted, futures, executor, openedChannels);
+                closeConnectionsList(result);
+            }
         }
-        return result;
     }
 
     private static boolean isAdbRail(ServerNetInterface rail) {
