@@ -8,6 +8,7 @@ developers and GitHub Actions Runners execute the exact same verification suite.
 Usage:
   python .github/scripts/check_format_and_governance.py
   python .github/scripts/check_format_and_governance.py --pr-base <base-sha>
+  python .github/scripts/check_format_and_governance.py --working-tree
 """
 
 from __future__ import annotations
@@ -60,6 +61,17 @@ errors: list[str] = []
 
 
 def fail(msg: str) -> None:
+    if "FIX:" not in msg:
+        if any(token in msg for token in ("CRLF", "BOM", "EOF")):
+            msg += "; FIX: run python -B v5_planning/scripts/hfx_preflight.py --fix-eol from workspace"
+        elif "UTF-8" in msg:
+            msg += "; FIX: save the file as valid UTF-8"
+        elif "tab" in msg or "whitespace" in msg:
+            msg += "; FIX: replace tabs with spaces and remove trailing whitespace"
+        elif "import" in msg:
+            msg += "; FIX: replace wildcard imports with explicit imports"
+        else:
+            msg += "; FIX: correct the reported governance violation and rerun this checker"
     errors.append(msg)
     print(f"[FAIL] {msg}")
 
@@ -374,42 +386,93 @@ def check_markdown_hygiene(mp: Path) -> None:
         fail(f"{rel(mp)}: unclosed fenced code block (```)")
 
 
+RATCHET_SUFFIXES = {
+    ".java", ".kt", ".kts", ".gradle", ".xml", ".json", ".md", ".py",
+    ".aidl", ".cpp", ".cc", ".c", ".h", ".hpp", ".sh", ".toml",
+    ".properties", ".pro", ".yml", ".yaml",
+}
+RATCHET_NAMES = {".editorconfig", ".gitattributes", ".gitignore", "CMakeLists.txt", "gradlew"}
+
+
+def git_records(*args: str) -> list[str]:
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), *args], capture_output=True, check=False,
+    )
+    if proc.returncode != 0:
+        fail("Cannot collect Git ratchet paths; FIX: verify the Git repository and base ref")
+        return []
+    return proc.stdout.decode("utf-8", errors="surrogateescape").split("\0")[:-1]
+
+
+def check_touched_file(rel_path: str, context: str) -> bool:
+    if rel_path.startswith("third_party/"):
+        return False
+    p = REPO_ROOT / rel_path
+    suffix = p.suffix.lower()
+    if rel_path.startswith("HybridFileXferLauncher/") and (
+        suffix in {".cs", ".csproj", ".sln", ".config"} or p.name == ".editorconfig"
+    ):
+        return False
+    if not p.is_file() or (suffix not in RATCHET_SUFFIXES and p.name not in RATCHET_NAMES):
+        return False
+    raw = p.read_bytes()
+    label = f"[{context}] {rel_path}"
+    if raw.startswith(b"\xef\xbb\xbf"):
+        fail(f"{label}: UTF-8 BOM forbidden")
+    if b"\r\n" in raw:
+        fail(f"{label}: CRLF forbidden; use LF line endings")
+    elif b"\r" in raw:
+        fail(f"{label}: CR line endings forbidden; FIX: save with LF line endings")
+    if raw and not raw.endswith(b"\n"):
+        fail(f"{label}: missing final newline at EOF")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        fail(f"{label}: invalid UTF-8 ({exc})")
+        return True
+    for idx, line in enumerate(text.splitlines(), 1):
+        if "\t" in line:
+            fail(f"{label}:{idx}: hard tab character forbidden")
+        if line.rstrip(" \t") != line:
+            fail(f"{label}:{idx}: trailing whitespace")
+        if suffix == ".java" and re.match(
+            r"^\s*import\s+(?:static\s+)?[A-Za-z0-9_.]+\.\*\s*;", line
+        ):
+            fail(f"{label}:{idx}: wildcard star import forbidden")
+    if suffix == ".md":
+        check_markdown_hygiene(p)
+    return True
+
+
+def check_working_tree_ratchet() -> None:
+    before = len(errors)
+    records = iter(git_records("status", "--porcelain=v1", "-uall", "-z"))
+    if len(errors) != before:
+        return
+    changed = set()
+    for record in records:
+        status, rel_path = record[:2], record[3:]
+        # With -z, renames/copies put the destination first, then the source.
+        if "R" in status or "C" in status:
+            next(records, None)
+        changed.add(rel_path)
+    checked = sum(check_touched_file(p, "Working-Tree") for p in sorted(changed))
+    if len(errors) == before:
+        ok(f"Working-tree strict format check passed ({checked} touched source/doc files)")
+
+
 def check_pr_diff_ratchet(base_ref: str) -> None:
-    changed = git_output("diff", "--name-only", "--diff-filter=ACM", f"{base_ref}...HEAD")
+    before = len(errors)
+    changed = git_records("diff", "--name-only", "--diff-filter=ACMR", "-z", f"{base_ref}...HEAD")
+    if len(errors) != before:
+        return
     if not changed:
         ok(f"Diff-ratchet format check: no modified files against {base_ref}")
         return
 
-    checked = 0
-    for rel_path in changed:
-        if rel_path.startswith("third_party/"):
-            continue
-        p = REPO_ROOT / rel_path
-        if not p.is_file():
-            continue
-        suffix = p.suffix.lower()
-        if suffix == ".java":
-            checked += 1
-            check_java_file_format(p, check_star_imports=True)
-        elif suffix in (".gradle", ".kts", ".toml", ".aidl", ".cpp", ".c", ".h", ".hpp", ".sh"):
-            checked += 1
-            raw = p.read_bytes()
-            if raw.startswith(b"\xef\xbb\xbf"):
-                fail(f"[PR-Diff] {rel_path}: UTF-8 BOM forbidden")
-            if raw and not raw.endswith(b"\n"):
-                fail(f"[PR-Diff] {rel_path}: missing final newline at EOF")
-            if suffix == ".sh" and b"\r\n" in raw:
-                fail(f"[PR-Diff] {rel_path}: POSIX shell script must use LF line endings")
-            for idx, line in enumerate(raw.decode("utf-8").splitlines(), 1):
-                if "\t" in line:
-                    fail(f"[PR-Diff] {rel_path}:{idx}: hard tab character forbidden")
-                if line.rstrip(" \t") != line:
-                    fail(f"[PR-Diff] {rel_path}:{idx}: trailing whitespace")
-        elif suffix == ".md":
-            checked += 1
-            check_markdown_hygiene(p)
-
-    ok(f"Diff-ratchet strict format check passed ({checked} touched source/doc files vs {base_ref})")
+    checked = sum(check_touched_file(p, "PR-Diff") for p in changed)
+    if len(errors) == before:
+        ok(f"Diff-ratchet strict format check passed ({checked} touched source/doc files vs {base_ref})")
 
 
 def main(argv: Iterable[str] | None = None) -> int:
@@ -419,6 +482,10 @@ def main(argv: Iterable[str] | None = None) -> int:
         default="",
         help="Optional Git base commit/ref for strict diff-ratchet checks on PR-modified files.",
     )
+    parser.add_argument(
+        "--working-tree", action="store_true",
+        help="Strictly check staged, unstaged and untracked source/doc files.",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     check_yaml_and_workflows()
@@ -427,6 +494,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     check_strict_baseline_formatting()
     if args.pr_base:
         check_pr_diff_ratchet(args.pr_base)
+    if args.working_tree:
+        check_working_tree_ratchet()
 
     print("\n=== Format & Governance Audit Summary ===")
     print(f"Total Errors: {len(errors)}")

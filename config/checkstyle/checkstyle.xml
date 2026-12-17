@@ -5,7 +5,7 @@
 
 <!--
   HFX-Revived (HybridFileXfer v4+) Java Checkstyle Ruleset
-  - Targets :core (Java 8), :pc-engine (Java 17), :pc-shell (Java 17), :android (Java 8)
+  - Targets :core (Java 8), :pc-engine (Java 17), :pc-shell (Java 17), :android (Java 21)
   - Designed for IntelliJ IDEA / Android Studio CheckStyle-IDEA plugin and future
     Gradle checkstyle plugin adoption (G1 / G7).
 -->
@@ -22,7 +22,7 @@
 
     <!-- Enforce final newline at EOF -->
     <module name="NewlineAtEndOfFile">
-        <property name="lineSeparator" value="lf_cr_crlf"/>
+        <property name="lineSeparator" value="lf"/>
     </module>
 
     <module name="TreeWalker">
