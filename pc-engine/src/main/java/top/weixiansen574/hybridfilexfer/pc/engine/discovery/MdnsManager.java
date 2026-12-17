@@ -17,10 +17,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import javax.jmdns.JmDNS;
-import javax.jmdns.ServiceEvent;
-import javax.jmdns.ServiceInfo;
-import javax.jmdns.ServiceListener;
 
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
 import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
@@ -29,9 +25,7 @@ import top.weixiansen574.hybridfilexfer.core.protocol.RailType;
 /**
  * Multi-NIC mDNS/DNS-SD discovery manager for {@code _hfx._tcp.local.}.
  *
- * <p>Architecture iron rule: NEVER calls no-arg {@code JmDNS.create()}! Always filters interfaces
- * through {@link NicSelector#selectLocalNics()} first and binds one dedicated
- * {@code JmDNS.create(addr, hostName)} per real physical/USB IPv4 NIC.</p>
+ * <p>One daemon UDP multicast binding per eligible IPv4 NIC selected by NicSelector.</p>
  */
 public class MdnsManager implements AutoCloseable {
 
@@ -39,11 +33,14 @@ public class MdnsManager implements AutoCloseable {
         void onPeerDiscovered(IpcDtos.PeerInfo peer, String pairAck);
 
         void onPeerLost(IpcDtos.PeerInfo peer);
+
+        default void onDiagnosticWarning(String code, String message) {
+        }
     }
 
     /**
      * Platform-neutral mDNS binding abstraction allowing deterministic unit testing while using
-     * real per-NIC {@link JmDNS#create(InetAddress, String)} in production.
+     * real per-NIC UDP multicast membership in production.
      */
     public interface MdnsNicBinding extends AutoCloseable {
         String getBoundIp();
@@ -109,7 +106,7 @@ public class MdnsManager implements AutoCloseable {
     private volatile List<IpcDtos.NicInfo> boundNics = Collections.emptyList();
 
     public MdnsManager(NicSelector nicSelector, TrustedPeerStore trustedPeerStore, String hostName) {
-        this(nicSelector, trustedPeerStore, hostName, MdnsManager::createRealJmDnsBinding, DEFAULT_CLOSE_TIMEOUT_MS);
+        this(nicSelector, trustedPeerStore, hostName, MdnsManager::createUdpBinding, DEFAULT_CLOSE_TIMEOUT_MS);
     }
 
     public MdnsManager(NicSelector nicSelector,
@@ -127,7 +124,7 @@ public class MdnsManager implements AutoCloseable {
         this.nicSelector = nicSelector != null ? nicSelector : new NicSelector();
         this.trustedPeerStore = trustedPeerStore;
         this.hostName = (hostName != null && !hostName.trim().isEmpty()) ? hostName.trim() : "hfx-pc";
-        this.bindingFactory = bindingFactory != null ? bindingFactory : MdnsManager::createRealJmDnsBinding;
+        this.bindingFactory = bindingFactory != null ? bindingFactory : MdnsManager::createUdpBinding;
         this.closeTimeoutMs = closeTimeoutMs > 0L ? closeTimeoutMs : DEFAULT_CLOSE_TIMEOUT_MS;
     }
 
@@ -154,7 +151,7 @@ public class MdnsManager implements AutoCloseable {
     }
 
     /**
-     * Reconciles active per-NIC JmDNS instances against the cleaned NIC list from {@link NicSelector}.
+     * Reconciles active per-NIC UDP bindings against the cleaned NIC list from {@link NicSelector}.
      */
     public void refreshBindings(List<IpcDtos.NicInfo> eligibleNics) {
         List<IpcDtos.NicInfo> targetNics = eligibleNics != null ? new ArrayList<>(eligibleNics) : Collections.emptyList();
@@ -223,8 +220,15 @@ public class MdnsManager implements AutoCloseable {
                         closeBindingsWithTimeout(Collections.singletonList(binding), closeTimeoutMs);
                     }
                 }
-            } catch (Exception ignored) {
-                // Best-effort per NIC: one failing adapter never blocks other physical/USB NICs.
+            } catch (Exception failure) {
+                for (PeerDiscoveryListener listener : listeners) {
+                    try {
+                        listener.onDiagnosticWarning("MDNS_BIND_DEGRADED", "mDNS unavailable on " + ip
+                                + " (" + failure.getClass().getSimpleName() + ")");
+                    } catch (RuntimeException ignored) {
+                        // A diagnostic subscriber must not block binding the remaining NICs.
+                    }
+                }
             }
         }
     }
@@ -302,7 +306,7 @@ public class MdnsManager implements AutoCloseable {
     }
 
     /**
-     * Directly injects an observed mDNS service record (used by both real JmDNS callbacks and unit tests).
+     * Directly injects an observed mDNS service record (used by both real UDP callbacks and unit tests).
      */
     public void handleServiceResolved(ObservedService service) {
         if (service == null || service.deviceId == null || service.deviceId.trim().isEmpty()) {
@@ -408,7 +412,7 @@ public class MdnsManager implements AutoCloseable {
 
     /**
      * Closes all per-NIC mDNS bindings in parallel on daemon threads with a bounded timeout so
-     * a slow/stalled NIC or JmDNS state machine never hangs engine shutdown.
+     * a slow/stalled NIC or multicast receiver never hangs engine shutdown.
      */
     private static void closeBindingsWithTimeout(List<MdnsNicBinding> bindings, long timeoutMs) {
         if (bindings == null || bindings.isEmpty()) {
@@ -547,116 +551,9 @@ public class MdnsManager implements AutoCloseable {
         return dst;
     }
 
-    /**
-     * Real production JmDNS binding strictly bound to one cleaned IPv4 NIC address.
-     */
-    private static MdnsNicBinding createRealJmDnsBinding(IpcDtos.NicInfo nic,
-                                                         String hostName,
-                                                         ServiceObservationSink sink) throws IOException {
-        final String nicIp = nic.ip.trim();
-        final InetAddress bindAddr = InetAddress.getByName(nicIp);
-        final JmDNS jmdns = JmDNS.create(bindAddr, hostName + "-" + nicIp.replace('.', '-'));
-
-        ServiceListener listener = new ServiceListener() {
-            @Override
-            public void serviceAdded(ServiceEvent event) {
-                jmdns.requestServiceInfo(event.getType(), event.getName(), true, 1500L);
-            }
-
-            @Override
-            public void serviceRemoved(ServiceEvent event) {
-                sink.onServiceRemoved(nicIp, event.getName());
-            }
-
-            @Override
-            public void serviceResolved(ServiceEvent event) {
-                ObservedService obs = parseServiceInfo(nicIp, event.getInfo());
-                if (obs != null) {
-                    sink.onServiceResolved(obs);
-                }
-            }
-        };
-        jmdns.addServiceListener(ProtocolConstants.MDNS_SERVICE_TYPE, listener);
-
-        return new MdnsNicBinding() {
-            @Override
-            public String getBoundIp() {
-                return nicIp;
-            }
-
-            @Override
-            public void close() {
-                try {
-                    jmdns.removeServiceListener(ProtocolConstants.MDNS_SERVICE_TYPE, listener);
-                } catch (Exception ignored) {
-                }
-                try {
-                    jmdns.close();
-                } catch (Exception ignored) {
-                }
-            }
-        };
-    }
-
-    static ObservedService parseServiceInfo(String nicIp, ServiceInfo info) {
-        if (info == null) {
-            return null;
-        }
-        String deviceId = info.getPropertyString("id");
-        if (deviceId == null || deviceId.trim().isEmpty()) {
-            deviceId = info.getName();
-        }
-        if (deviceId == null || deviceId.trim().isEmpty()) {
-            return null;
-        }
-        String deviceName = info.getPropertyString("n");
-        if (deviceName == null || deviceName.trim().isEmpty()) {
-            deviceName = info.getName();
-        }
-        String usbType = info.getPropertyString("usb");
-        String pairAck = info.getPropertyString("pair_ack");
-        int port = info.getPort() > 0 ? info.getPort() : ProtocolConstants.DEFAULT_CONTROL_PORT;
-
-        LinkedHashSet<String> ips = new LinkedHashSet<>();
-        Inet4Address[] v4Addrs = info.getInet4Addresses();
-        if (v4Addrs != null) {
-            for (Inet4Address addr : v4Addrs) {
-                if (isUsablePeerIp(addr)) {
-                    ips.add(addr.getHostAddress());
-                }
-            }
-        }
-        String txtIps = info.getPropertyString("ips");
-        if (txtIps != null && !txtIps.trim().isEmpty()) {
-            for (String raw : txtIps.split(",")) {
-                String trimmed = raw.trim();
-                if (!trimmed.isEmpty() && !trimmed.startsWith("127.") && !trimmed.startsWith("169.254.")
-                        && !trimmed.startsWith("198.18.") && !trimmed.startsWith("198.19.")) {
-                    ips.add(trimmed);
-                }
-            }
-        }
-        return new ObservedService(
-                nicIp,
-                info.getName(),
-                deviceId.trim(),
-                deviceName != null ? deviceName.trim() : deviceId.trim(),
-                new ArrayList<>(ips),
-                port,
-                usbType != null ? usbType.trim() : null,
-                pairAck != null ? pairAck.trim() : null);
-    }
-
-    private static boolean isUsablePeerIp(Inet4Address addr) {
-        if (addr == null || addr.isLoopbackAddress() || addr.isAnyLocalAddress() || addr.isMulticastAddress()) {
-            return false;
-        }
-        byte[] b = addr.getAddress();
-        int b0 = b[0] & 0xFF;
-        int b1 = b[1] & 0xFF;
-        if (b0 == 127) return false;
-        if (b0 == 169 && b1 == 254) return false;
-        if (b0 == 198 && (b1 == 18 || b1 == 19)) return false;
-        return true;
+    private static MdnsNicBinding createUdpBinding(IpcDtos.NicInfo nic,
+                                                   String hostName,
+                                                   ServiceObservationSink sink) throws IOException {
+        return new UdpMdnsNicBinding(nic.ip.trim(), sink);
     }
 }

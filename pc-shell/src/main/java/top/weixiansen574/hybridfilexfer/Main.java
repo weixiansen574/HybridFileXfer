@@ -122,11 +122,11 @@ public class Main {
             exitCode = 1;
         }
 
-        // P0-BUG-01: Explicitly terminate JVM after graceful PcEngineRuntime.close() so
-        // leaked non-daemon JmDNS 3.5.9 threads cannot hang DestroyJavaVM or hold JAR locks.
         System.out.flush();
         System.err.flush();
-        System.exit(exitCode);
+        if (exitCode != 0) {
+            System.exit(exitCode);
+        }
     }
 
     static IpcPayloads.SessionConnectParams buildDirectConnectParams(CliOptions opts) {

@@ -64,10 +64,59 @@ import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
 import top.weixiansen574.hybridfilexfer.core.protocol.DataChannelHandshake;
 import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcPayloads;
 
 
 public class AndroidShellIsolationAndV2IpcTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test public void testBoundedAndroidShutdownNormalAndIdempotent() {
+        try (HfxEngineController engine = controller()) {
+            long start = System.nanoTime();
+            assertTrue(engine.shutdown().ok);
+            assertTrue(engine.shutdown().ok);
+            assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) <= 3500L);
+        }
+    }
+
+    @Test public void testBoundedAndroidShutdownHungCancellationAndTeardown() throws Exception {
+        for (boolean phaseOne : new boolean[] {true, false}) {
+            java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
+            Runnable hung = () -> {
+                try {
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10L);
+                    while (release.getCount() != 0 && System.nanoTime() < deadline) {
+                        try { release.await(10L, java.util.concurrent.TimeUnit.MILLISECONDS); }
+                        catch (InterruptedException ignored) { }
+                    }
+                } finally { stopped.countDown(); }
+            };
+            try (HfxEngineController engine = new HfxEngineController(
+                    "bounded-test", "Phone", new UsbNicAdvisor(), null) {
+                @Override public IpcPayloads.OkResult cancelPairing() {
+                    if (phaseOne) { hung.run(); }
+                    return super.cancelPairing();
+                }
+                @Override public IpcPayloads.OkResult stopServer() {
+                    if (!phaseOne) { hung.run(); }
+                    return super.stopServer();
+                }
+            }) {
+                long start = System.nanoTime();
+                assertTrue(engine.shutdown().ok);
+                assertTrue(java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) <= 3500L);
+                for (Thread thread : Thread.getAllStackTraces().keySet()) {
+                    if (thread.isAlive() && thread.getName().startsWith("hfx-")) {
+                        assertTrue(thread.getName(), thread.isDaemon());
+                    }
+                }
+            } finally {
+                release.countDown();
+                assertTrue(stopped.await(1L, java.util.concurrent.TimeUnit.SECONDS));
+            }
+        }
+    }
 
     private static HfxEngineController controller() {
         HfxEngineController.ServerSessionBackend backend = new HfxEngineController.ServerSessionBackend() {

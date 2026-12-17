@@ -20,7 +20,6 @@ tasks.withType<JavaCompile>().configureEach {
 dependencies {
     api(project(":core"))
     implementation(libs.zxing.core)
-    implementation(libs.jmdns)
     implementation(libs.slf4j.api)
     implementation(libs.slf4j.simple)
     constraints {

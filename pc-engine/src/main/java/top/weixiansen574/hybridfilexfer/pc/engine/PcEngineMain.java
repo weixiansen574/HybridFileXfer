@@ -128,6 +128,19 @@ public final class PcEngineMain {
                 try (LocalSocketIpcTransport transport = new LocalSocketIpcTransport(
                         dispatcher, parsed.ipcMode, token, parsed.ipcInfoPath)) {
                     transport.start();
+                    Thread stdinWatcher = new Thread(() -> {
+                        try {
+                            while (System.in.read() != -1) {
+                                // A launcher can keep the engine alive by retaining its stdin pipe.
+                            }
+                        } catch (java.io.IOException ignored) {
+                            // Broken parent pipe has the same lifetime semantics as EOF.
+                        }
+                        runtime.shutdown();
+                        transport.close();
+                    }, "hfx-ipc-stdin-watch");
+                    stdinWatcher.setDaemon(true);
+                    stdinWatcher.start();
                     transport.awaitTermination();
                 }
             }
@@ -136,11 +149,10 @@ public final class PcEngineMain {
             exitCode = 1;
         }
 
-        // P0-BUG-01: org.jmdns:jmdns:3.5.9 leaks non-daemon threads (State.Timer / pool-*-thread-1)
-        // after jmdns.close(), hanging DestroyJavaVM indefinitely. Explicit System.exit after
-        // graceful PcEngineRuntime.close() guarantees deterministic JVM termination and zero JAR locks.
         System.out.flush();
         System.err.flush();
-        System.exit(exitCode);
+        if (exitCode != 0) {
+            System.exit(exitCode);
+        }
     }
 }

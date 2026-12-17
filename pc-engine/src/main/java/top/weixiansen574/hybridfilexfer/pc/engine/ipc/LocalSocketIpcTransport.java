@@ -145,7 +145,7 @@ public class LocalSocketIpcTransport implements AutoCloseable {
             registerShutdownHook();
 
             Thread t = new Thread(this::acceptLoop, "hfx-ipc-accept");
-            t.setDaemon(false);
+            t.setDaemon(true);
             this.acceptThread = t;
             t.start();
         } catch (IOException e) {
@@ -158,11 +158,24 @@ public class LocalSocketIpcTransport implements AutoCloseable {
      * Waits until the accept loop terminates (i.e. after {@link #close()} or {@code engine.shutdown}).
      */
     public void awaitTermination() throws InterruptedException {
+        while (!awaitTermination(250L)) {
+            // Keep the main thread alive while the daemon accept loop serves IPC.
+        }
+    }
+
+    public boolean awaitTermination(long timeoutMs) throws InterruptedException {
+        if (timeoutMs <= 0L) {
+            throw new IllegalArgumentException("timeoutMs must be positive");
+        }
         Thread t = this.acceptThread;
         if (t != null) {
-            t.join();
+            t.join(timeoutMs);
+            if (t.isAlive()) {
+                return false;
+            }
         }
         cleanupFiles();
+        return true;
     }
 
     private void bindServerSocket() throws IOException {

@@ -35,6 +35,9 @@ import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
 import top.weixiansen574.hybridfilexfer.core.ipc.JsonRpcResponse;
 import top.weixiansen574.hybridfilexfer.pc.engine.PcEngineMain;
+import top.weixiansen574.hybridfilexfer.pc.engine.PcEngineRuntime;
+import top.weixiansen574.hybridfilexfer.pc.engine.ipc.JsonRpcDispatcher;
+import top.weixiansen574.hybridfilexfer.pc.engine.ipc.StdioIpcTransport;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -43,14 +46,14 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Regression suite for P0-BUG-01:
- * verifies that real JmDNS-enabled {@code hfx-engine --ipc=stdio} subprocesses terminate
- * deterministically within {@code <= 5s} with {@code exitCode == 0} on both
+ * verifies that Scheme B mDNS-enabled {@code hfx-engine --ipc=stdio} subprocesses terminate
+ * deterministically within {@code <= 3500ms} with {@code exitCode == 0} on both
  * {@code engine.shutdown} and raw {@code stdin} EOF, leaving zero OS file locks on the engine JAR,
  * and that {@link MdnsManager#close()} closes bindings in parallel with a bounded timeout.
  */
 public class MdnsExitRegressionTest {
 
-    private static final long MAX_EXIT_WAIT_SECONDS = 5L;
+    private static final long MAX_EXIT_WAIT_MS = 3500L;
 
     @Rule
     public TemporaryFolder tempFolder = new TemporaryFolder();
@@ -115,15 +118,77 @@ public class MdnsExitRegressionTest {
 
     @Test
     public void testRealJmDnsStdioProcessExitsOnShutdownWithin5sAndReleasesJarLock() throws Exception {
-        runSubprocessRealMdnsExitCheck("shutdown", true);
+        runSubprocessRealMdnsExitCheck("shutdown", true, false);
     }
 
     @Test
     public void testRealJmDnsStdioProcessExitsOnStdinEofWithin5sAndReleasesJarLock() throws Exception {
-        runSubprocessRealMdnsExitCheck("stdin_eof", false);
+        runSubprocessRealMdnsExitCheck("stdin_eof", false, false);
     }
 
-    private void runSubprocessRealMdnsExitCheck(String label, boolean sendShutdownRpc) throws Exception {
+    @Test
+    public void testSchemeBTcpShutdownExitsNaturallyWithin3500ms() throws Exception {
+        runSubprocessRealMdnsExitCheck("tcp_shutdown", true, true);
+    }
+
+    @Test
+    public void testSchemeBTcpStdinEofExitsNaturallyWithin3500ms() throws Exception {
+        runSubprocessRealMdnsExitCheck("tcp_eof", false, true);
+    }
+
+    private void runSubprocessRealMdnsExitCheck(String label, boolean sendShutdownRpc, boolean tcp) throws Exception {
+        runSubprocessRealMdnsExitCheck(label, sendShutdownRpc, tcp, false);
+    }
+
+    @Test
+    public void activeRuntimeExitsNaturallyOnShutdownAndReleasesJar() throws Exception {
+        runSubprocessRealMdnsExitCheck("active_shutdown", true, false, true);
+    }
+
+    @Test
+    public void activeRuntimeExitsNaturallyOnEofAndReleasesJar() throws Exception {
+        runSubprocessRealMdnsExitCheck("active_eof", false, false, true);
+    }
+
+    /** Runs the production runtime and UDP binding, then returns naturally from main. */
+    public static final class ActiveRuntimeChild {
+        public static void main(String[] args) throws Exception {
+            PcEngineMain.EngineArgs parsed = PcEngineMain.EngineArgs.parse(args);
+            PcEngineRuntime.EngineConfig config = new PcEngineRuntime.EngineConfig();
+            config.trustedPeersPath = parsed.trustedPeersPath;
+            config.qrTempDir = parsed.qrTempDir;
+            try (PcEngineRuntime runtime = new PcEngineRuntime(config)) {
+                int boundNicCount = runtime.getMdnsManager().getBoundNicCount();
+                if (boundNicCount < 1) {
+                    throw new IllegalStateException("Expected at least one real UDP mDNS binding");
+                }
+                boolean active = false;
+                for (Thread thread : Thread.getAllStackTraces().keySet()) {
+                    if (thread.getName().startsWith("hfx-mdns-") && thread.isAlive() && thread.isDaemon()) {
+                        active = true;
+                    }
+                }
+                if (!active) {
+                    throw new IllegalStateException("Expected active hfx-mdns daemon receiver");
+                }
+                System.err.println("ACTIVE_MDNS boundNicCount=" + boundNicCount + " daemonAlive=true");
+                System.err.flush();
+                try (StdioIpcTransport transport = new StdioIpcTransport(
+                        new JsonRpcDispatcher(runtime, null), System.in, System.out)) {
+                    runtime.setShutdownHandler(transport::close);
+                    transport.runBlocking();
+                }
+            }
+            for (Thread thread : Thread.getAllStackTraces().keySet()) {
+                if (thread != Thread.currentThread() && thread.isAlive() && !thread.isDaemon()) {
+                    throw new IllegalStateException("Residual non-daemon thread: " + thread.getName());
+                }
+            }
+        }
+    }
+
+    private void runSubprocessRealMdnsExitCheck(String label, boolean sendShutdownRpc,
+                                               boolean tcp, boolean activeRuntime) throws Exception {
         Path workDir = tempFolder.newFolder("mdns_exit_" + label).toPath();
         Path engineJar = workDir.resolve("hfx-engine-lockcheck-" + label + ".jar");
         Path trustedPeers = workDir.resolve("trusted_peers.json");
@@ -145,9 +210,14 @@ public class MdnsExitRegressionTest {
         cmd.add("-Dfile.encoding=UTF-8");
         cmd.add("-cp");
         cmd.add(childClasspath);
-        cmd.add(PcEngineMain.class.getName());
-        cmd.add("--ipc=stdio");
-        // IMPORTANT: intentionally do NOT pass --no-mdns so real JmDNS 3.5.9 starts!
+        cmd.add(activeRuntime ? ActiveRuntimeChild.class.getName() : PcEngineMain.class.getName());
+        Path ipcInfo = workDir.resolve("ipc.json");
+        cmd.add(tcp ? "--ipc=tcp://127.0.0.1:0" : "--ipc=stdio");
+        if (tcp) {
+            cmd.add("--no-token-auth");
+            cmd.add("--ipc-info=" + ipcInfo.toAbsolutePath());
+        }
+        // IMPORTANT: intentionally do NOT pass --no-mdns so Scheme B mDNS starts!
         cmd.add("--trusted-peers=" + trustedPeers.toAbsolutePath());
         cmd.add("--qr-dir=" + qrDir.toAbsolutePath());
 
@@ -171,13 +241,26 @@ public class MdnsExitRegressionTest {
         stderrDrainer.setDaemon(true);
         stderrDrainer.start();
 
+        java.net.Socket socket = null;
         try {
+            if (tcp) {
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20L);
+                while (!Files.exists(ipcInfo) && proc.isAlive() && System.nanoTime() < deadline) {
+                    Thread.sleep(10L);
+                }
+                assertTrue("TCP IPC file missing, stderr=" + stderrBuf, Files.exists(ipcInfo));
+                JsonObject info = IpcJson.fromJson(new String(Files.readAllBytes(ipcInfo),
+                        StandardCharsets.UTF_8), JsonObject.class);
+                java.net.URI endpoint = java.net.URI.create(info.get("endpoint").getAsString());
+                socket = new java.net.Socket(endpoint.getHost(), endpoint.getPort());
+                socket.setSoTimeout(20000);
+            }
             BufferedWriter stdin = new BufferedWriter(
-                    new OutputStreamWriter(proc.getOutputStream(), StandardCharsets.UTF_8));
+                    new OutputStreamWriter(tcp ? socket.getOutputStream() : proc.getOutputStream(), StandardCharsets.UTF_8));
             BufferedReader stdout = new BufferedReader(
-                    new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
+                    new InputStreamReader(tcp ? socket.getInputStream() : proc.getInputStream(), StandardCharsets.UTF_8));
 
-            // 1) Wait for engine (with real JmDNS started) to respond to engine.get_snapshot
+            // 1) Wait for engine (with Scheme B mDNS started) to respond to engine.get_snapshot
             stdin.write("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"engine.get_snapshot\"}");
             stdin.newLine();
             stdin.flush();
@@ -188,6 +271,33 @@ public class MdnsExitRegressionTest {
             assertTrue("engine.get_snapshot must succeed", snapResp.isSuccess());
             IpcDtos.EngineSnapshot snapshot = IpcJson.fromJson(snapResp.result, IpcDtos.EngineSnapshot.class);
             assertEquals("pc", snapshot.engineRole);
+            assertNotNull("Snapshot must contain NIC selection", snapshot.nics);
+            if (!new NicSelector().selectLocalNics().isEmpty()) {
+                assertFalse("Eligible NICs must appear in child snapshot", snapshot.nics.isEmpty());
+                // A retry makes startup bind failures observable after the IPC subscriber is attached.
+                stdin.write("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"engine.refresh_nics\"}");
+                stdin.newLine();
+                stdin.flush();
+                StringBuilder events = new StringBuilder();
+                String refreshed = readResponseLineWithTimeout(stdout, 3, 20_000L, events);
+                assertNotNull("NIC refresh must respond", refreshed);
+                assertTrue("NIC refresh must succeed",
+                        IpcJson.fromJson(refreshed, JsonRpcResponse.class).isSuccess());
+                int degraded = events.toString().split("MDNS_BIND_DEGRADED", -1).length - 1;
+                assertTrue("Every eligible NIC degraded: " + events, degraded < snapshot.nics.size());
+            }
+            if (activeRuntime) {
+                long readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L);
+                boolean ready = false;
+                while (!ready && System.nanoTime() < readyDeadline) {
+                    synchronized (stderrBuf) {
+                        ready = stderrBuf.indexOf("ACTIVE_MDNS boundNicCount=") >= 0
+                                && stderrBuf.indexOf("daemonAlive=true") >= 0;
+                    }
+                    if (!ready) { Thread.sleep(10L); }
+                }
+                assertTrue("Child must prove active UDP mDNS before shutdown: " + stderrBuf, ready);
+            }
 
             // 2) Trigger exit via either engine.shutdown RPC or raw stdin EOF
             long exitTriggerStartMs;
@@ -205,16 +315,17 @@ public class MdnsExitRegressionTest {
                 assertTrue("engine.shutdown ok must be true", resObj.get("ok").getAsBoolean());
             } else {
                 exitTriggerStartMs = System.currentTimeMillis();
-                stdin.close();
+                proc.getOutputStream().close();
             }
 
-            // 3) Assert child JVM exits completely within <= 5s with exitCode == 0
-            long remainingMs = Math.max(100L, TimeUnit.SECONDS.toMillis(MAX_EXIT_WAIT_SECONDS)
+            // 3) Assert child JVM exits completely within <= 3500ms with exitCode == 0
+            long remainingMs = Math.max(100L, MAX_EXIT_WAIT_MS
                     - (System.currentTimeMillis() - exitTriggerStartMs));
             boolean exited = proc.waitFor(remainingMs, TimeUnit.MILLISECONDS);
             long totalExitMs = System.currentTimeMillis() - exitTriggerStartMs;
-            assertTrue("Child JVM with real JmDNS must exit within <= 5s (" + label + "), elapsed="
+            assertTrue("Child JVM with Scheme B mDNS must exit within <= 3500ms (" + label + "), elapsed="
                     + totalExitMs + "ms, stderr=" + stderrBuf, exited);
+            assertTrue("Shutdown exceeded budget: " + totalExitMs, totalExitMs <= MAX_EXIT_WAIT_MS);
             assertEquals("Child JVM must exit cleanly with code 0 (stderr=" + stderrBuf + ")",
                     0, proc.exitValue());
 
@@ -235,6 +346,7 @@ public class MdnsExitRegressionTest {
             Files.delete(renamedJar);
             assertFalse("Renamed JAR must be cleanly deletable", Files.exists(renamedJar));
         } finally {
+            if (socket != null) { socket.close(); }
             if (proc.isAlive()) {
                 proc.destroyForcibly();
                 proc.waitFor(3, TimeUnit.SECONDS);
@@ -245,6 +357,11 @@ public class MdnsExitRegressionTest {
     private static String readResponseLineWithTimeout(BufferedReader reader,
                                                       int expectedId,
                                                       long timeoutMs) throws Exception {
+        return readResponseLineWithTimeout(reader, expectedId, timeoutMs, new StringBuilder());
+    }
+
+    private static String readResponseLineWithTimeout(BufferedReader reader, int expectedId,
+                                                      long timeoutMs, StringBuilder events) throws Exception {
         final String[] found = new String[1];
         final IOException[] error = new IOException[1];
         CountDownLatch done = new CountDownLatch(1);
@@ -258,6 +375,7 @@ public class MdnsExitRegressionTest {
                         continue;
                     }
                     JsonObject obj = IpcJson.parse(trimmed).getAsJsonObject();
+                    events.append(trimmed).append('\n');
                     if (obj.has("id") && !obj.get("id").isJsonNull()
                             && obj.get("id").getAsInt() == expectedId) {
                         found[0] = trimmed;

@@ -65,6 +65,7 @@ public class ShadowJarProviderGateTest {
             while (entries.hasMoreElements()) {
                 JarEntry entry = entries.nextElement();
                 String name = entry.getName();
+                Assert.assertFalse("JmDNS must not be packaged: " + name, name.startsWith("javax/jmdns/"));
 
                 if ("org/slf4j/impl/StaticLoggerBinder.class".equals(name)) {
                     foundLegacyBinder = true;

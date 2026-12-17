@@ -4,6 +4,9 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
+import top.weixiansen574.hybridfilexfer.core.lifecycle.BoundedShutdownCoordinator;
+import top.weixiansen574.hybridfilexfer.core.lifecycle.BoundedShutdownCoordinator.Task;
+
 import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -311,6 +314,11 @@ public class PcEngineRuntime implements AutoCloseable {
                         });
                     }
                 }
+            }
+
+            @Override
+            public void onDiagnosticWarning(String code, String message) {
+                emitEvent(IpcEvents.DIAGNOSTIC_WARNING, new IpcPayloads.DiagnosticWarningPayload(code, message));
             }
 
             @Override
@@ -1330,16 +1338,23 @@ public class PcEngineRuntime implements AutoCloseable {
             synchronized (discoveryMonitor) {
                 discoveryMonitor.notifyAll();
             }
-            pairingServer.close();
-            mdnsManager.close();
-            qrImageGenerator.close();
-            disconnect();
-            connectExecutor.shutdownNow();
-            transferExecutor.shutdownNow();
-            Runnable handler = this.shutdownHandler;
-            if (handler != null) {
-                handler.run();
-            }
+            new BoundedShutdownCoordinator().shutdown(
+                    java.util.Arrays.asList(
+                            new Task("cancel-transfer", this::cancelTransfer),
+                            new Task("cancel-pairing", this::cancelPairing)),
+                    java.util.Arrays.asList(
+                            new Task("pairing", pairingServer::close),
+                            new Task("mdns", mdnsManager::close),
+                            new Task("qr", qrImageGenerator::close),
+                            new Task("disconnect", this::disconnect),
+                            new Task("connect-workers", () -> connectExecutor.shutdownNow()),
+                            new Task("transfer-workers", () -> transferExecutor.shutdownNow()),
+                            new Task("ipc", () -> {
+                                Runnable handler = shutdownHandler;
+                                if (handler != null) {
+                                    handler.run();
+                                }
+                            })));
         }
         return new IpcPayloads.OkResult(true, "Shutdown initiated");
     }

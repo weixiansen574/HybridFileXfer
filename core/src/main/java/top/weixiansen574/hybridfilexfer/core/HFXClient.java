@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import top.weixiansen574.hybridfilexfer.core.bean.Directory;
@@ -719,7 +720,16 @@ public abstract class HFXClient extends HFXService {
         }
 
         int poolSize = Math.min(totalStreams, 16);
-        ExecutorService executor = Executors.newFixedThreadPool(poolSize);
+        ExecutorService executor = Executors.newFixedThreadPool(poolSize, new ThreadFactory() {
+            private final AtomicInteger nextId = new AtomicInteger();
+
+            @Override
+            public Thread newThread(Runnable action) {
+                Thread thread = new Thread(action, "hfx-data-connect-" + nextId.incrementAndGet());
+                thread.setDaemon(true);
+                return thread;
+            }
+        });
         final AtomicBoolean aborted = new AtomicBoolean(false);
         final ConcurrentLinkedQueue<SocketChannel> openedChannels = new ConcurrentLinkedQueue<>();
         List<Future<TransferConnection>> futures = new ArrayList<>(totalStreams);

@@ -11,7 +11,6 @@ cmake = "3.22.1"
 gson = "2.11.0"
 jetbrains-annotations = "24.1.0"
 zxing-core = "3.5.3"
-jmdns = "3.5.9"
 slf4j = "2.0.7"
 junit = "4.13.2"
 
@@ -30,7 +29,6 @@ libsu = "6.0.0"
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 jetbrains-annotations = { group = "org.jetbrains", name = "annotations", version.ref = "jetbrains-annotations" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing-core" }
-jmdns = { group = "org.jmdns", name = "jmdns", version.ref = "jmdns" }
 slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j" }
 slf4j-simple = { group = "org.slf4j", name = "slf4j-simple", version.ref = "slf4j" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }

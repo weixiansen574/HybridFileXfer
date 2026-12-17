@@ -4,6 +4,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonSyntaxException;
 
+import top.weixiansen574.hybridfilexfer.core.lifecycle.BoundedShutdownCoordinator;
+import top.weixiansen574.hybridfilexfer.core.lifecycle.BoundedShutdownCoordinator.Task;
+
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.SocketException;
@@ -1178,12 +1181,16 @@ public class HfxEngineController implements AutoCloseable {
 
     public IpcPayloads.OkResult shutdown() {
         if (closed.compareAndSet(false, true)) {
-            cancelPairing();
-            stopServer();
-            mdnsBridge.stopAdvertising();
-            serverExecutor.shutdownNow();
-            transferExecutor.shutdownNow();
-            pairExecutor.shutdownNow();
+            new BoundedShutdownCoordinator().shutdown(
+                    java.util.Arrays.asList(
+                            new Task("cancel-transfer", this::cancelTransfer),
+                            new Task("cancel-pairing", this::cancelPairing)),
+                    java.util.Arrays.asList(
+                            new Task("server", this::stopServer),
+                            new Task("advertising", mdnsBridge::stopAdvertising),
+                            new Task("server-workers", () -> serverExecutor.shutdownNow()),
+                            new Task("transfer-workers", () -> transferExecutor.shutdownNow()),
+                            new Task("pair-workers", () -> pairExecutor.shutdownNow())));
         }
         return new IpcPayloads.OkResult(true, "Engine shut down");
     }
