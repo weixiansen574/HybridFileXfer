@@ -5,12 +5,16 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SocketChannel;
@@ -581,6 +585,77 @@ public class ProtocolV4LoopbackTest {
         }
     }
 
+    @Test(timeout = 20000)
+    public void testTruncatedDecoupledHandshakeClosesAcceptedDataSocketsAndRecoversNextAttempt() throws Exception {
+        try (V45Session session = new V45Session(ProtocolConstants.ALL_V4_5_CAPS)) {
+            int port = session.server.getBoundPort();
+            try (Socket control = new Socket("127.0.0.1", port);
+                 Socket data = new Socket()) {
+                authenticateFirstDataRail(control, data, port);
+                assertTrue("First data rail must be accepted before truncation",
+                        session.railAccepted.await(5, TimeUnit.SECONDS));
+                assertEquals("Truncated attempt must not connect", 0, session.handshakes.get());
+                DataOutputStream out = new DataOutputStream(control.getOutputStream());
+                out.writeBoolean(true);
+                out.flush();
+                // Deliberately omit expectedStreams and degradedCount: EOF inside commit parsing.
+                data.setSoTimeout(2000);
+                long abortedAt = System.nanoTime();
+                control.close();
+                try {
+                    assertEquals("Accepted data socket must reach EOF", -1, data.getInputStream().read());
+                } catch (SocketException expected) {
+                    // Abortive server cleanup can reset the peer instead of delivering FIN.
+                }
+                assertTrue("Accepted data socket must close within 2000 ms",
+                        System.nanoTime() - abortedAt <= TimeUnit.MILLISECONDS.toNanos(2000));
+                assertTrue("Server must report the aborted handshake",
+                        session.handshakeAborted.await(5, TimeUnit.SECONDS));
+                assertEquals(0, session.handshakes.get());
+            }
+            session.connect(new TestClient("127.0.0.1", port, session.clientRoot.getAbsolutePath()));
+            assertEquals(ProtocolConstants.ALL_V4_5_CAPS, session.client.getNegotiatedCapabilities());
+            assertEquals("Only the recovery attempt may connect", 1, session.handshakes.get());
+            assertEquals(1, session.controlAttempts.get());
+            session.verifyBidirectionalTransfer();
+        }
+    }
+
+    private static void authenticateFirstDataRail(Socket control, Socket data, int port) throws Exception {
+        control.setSoTimeout(5000);
+        DataOutputStream out = new DataOutputStream(control.getOutputStream());
+        DataInputStream in = new DataInputStream(control.getInputStream());
+        out.write(ProtocolConstants.MAGIC_CONTROL_BYTES);
+        out.writeInt(ProtocolConstants.VERSION_CODE);
+        out.writeInt(ProtocolConstants.ALL_V4_5_CAPS);
+        out.writeUTF("truncated-handshake-test");
+        out.write(new byte[ProtocolConstants.NONCE_LENGTH]);
+        out.writeByte(1);
+        out.flush();
+        assertTrue("Control hello accepted", in.readBoolean());
+        assertEquals(ProtocolConstants.VERSION_CODE, in.readInt());
+        assertTrue("Decoupled rails negotiated",
+                (in.readInt() & ProtocolConstants.CAP_DECOUPLED_DATA_RAILS) != 0);
+        assertFalse("Loopback fixture requires no pairing", in.readBoolean());
+        byte[] token = new byte[ProtocolConstants.SESSION_TOKEN_LENGTH];
+        in.readFully(token);
+        assertTrue(in.readInt() > 0);
+        int railCount = in.readInt();
+        assertTrue("At least one data rail required", railCount > 0);
+        for (int i = 0; i < railCount; i++) {
+            in.readUTF();
+            in.readUnsignedByte();
+            assertEquals("One stream per rail", 1, in.readUnsignedByte());
+            in.readFully(new byte[in.readUnsignedByte()]);
+            in.readFully(new byte[in.readUnsignedByte()]);
+        }
+        data.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+        data.setSoTimeout(2000);
+        data.getOutputStream().write(DataChannelHandshake.encodeClientHello(token, 0, 0).array());
+        data.getOutputStream().flush();
+        assertEquals("Data hello authenticated", DataChannelHandshake.ACK_OK, data.getInputStream().read());
+    }
+
     private final class V45Session implements AutoCloseable {
         final TestServer server = new TestServer();
         final File clientRoot = tempFolder.newFolder();
@@ -592,6 +667,8 @@ public class ProtocolV4LoopbackTest {
         final List<String> clientDegraded = new ArrayList<>();
         final CountDownLatch listening = new CountDownLatch(1);
         final CountDownLatch connected = new CountDownLatch(1);
+        final CountDownLatch railAccepted = new CountDownLatch(1);
+        final CountDownLatch handshakeAborted = new CountDownLatch(1);
         final CountDownLatch serverLoopStarted = new CountDownLatch(1);
         final CountDownLatch clientLoopStarted = new CountDownLatch(1);
         final ExecutorService executor = Executors.newCachedThreadPool(r -> {
@@ -618,7 +695,12 @@ public class ProtocolV4LoopbackTest {
                         16, 16, new ServerHandshakeCallback() {
                             @Override public void onBindFailed(int port) {}
                             @Override public void onServerStarted() { listening.countDown(); }
-                            @Override public void onRailAccepted(String name, int id, int index, int count) {}
+                            @Override public void onRailAccepted(String name, int id, int index, int count) {
+                                railAccepted.countDown();
+                            }
+                            @Override public void onHandshakeAborted(String reason) {
+                                handshakeAborted.countDown();
+                            }
                             @Override public void onAcceptFailed(String name) { acceptFailures.incrementAndGet(); }
                             @Override public void onRemoteOOM() {}
                             @Override public void onLocalOOM(int created, int count) {}

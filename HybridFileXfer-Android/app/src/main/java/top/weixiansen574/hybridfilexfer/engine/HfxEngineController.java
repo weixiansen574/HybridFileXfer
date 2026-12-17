@@ -839,7 +839,7 @@ public class HfxEngineController implements AutoCloseable {
                                     handshakePeerId = peerId;
                                 } else if (peerId != null && !peerId.equals(handshakePeerId)) {
                                     // Rail acceptance can precede publication of the authenticated peer ID.
-                                    contractEngine.setPeerQuickPaths(false, peerId, null);
+                                    contractEngine.updateConnectedPeerDeviceId(peerId);
                                     handshakePeerId = peerId;
                                 }
                             }
@@ -898,6 +898,21 @@ public class HfxEngineController implements AutoCloseable {
                         public void onAcceptFailed(String name) {
                             if (sessionSeq.get() != mySessionId) return;
                             updateRailState(name, "FAILED", 1, udcSpeed, "Accept failed");
+                        }
+
+                        @Override
+                        public void onHandshakeAborted(String reason) {
+                            synchronized (lifecycleLock) {
+                                if (sessionSeq.get() != mySessionId) return;
+                                handshakeSessionStarted.set(false);
+                                handshakePeerId = null;
+                                contractEngine.clearSession();
+                                if (state == SessionState.CONNECTING) {
+                                    updateAllRailStates("WAITING", udcSpeed);
+                                    transitionIfCurrent(mySessionId, SessionState.DISCOVERING,
+                                            "Waiting for client after aborted handshake");
+                                }
+                            }
                         }
 
                         @Override

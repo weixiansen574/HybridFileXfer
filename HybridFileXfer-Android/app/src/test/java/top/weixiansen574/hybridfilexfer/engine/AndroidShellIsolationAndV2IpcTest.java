@@ -8,9 +8,13 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -46,6 +50,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.net.ServerSocket;
@@ -56,6 +61,9 @@ import java.util.regex.Pattern;
 import top.weixiansen574.hybridfilexfer.core.bean.ServerNetInterface;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcFrameLimits;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
+import top.weixiansen574.hybridfilexfer.core.protocol.DataChannelHandshake;
+import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
 
 
 public class AndroidShellIsolationAndV2IpcTest {
@@ -295,6 +303,105 @@ public class AndroidShellIsolationAndV2IpcTest {
         }
     }
 
+    @Test(timeout = 20000)
+    public void testAbortedHandshakeResetsSessionMetadataForNextAttempt() throws Exception {
+        CountDownLatch listening = new CountDownLatch(1);
+        CountDownLatch accepted = new CountDownLatch(1);
+        CountDownLatch aborted = new CountDownLatch(1);
+        CountDownLatch connected = new CountDownLatch(1);
+        CountDownLatch degraded = new CountDownLatch(1);
+        List<IpcV2Dtos.RailChangePayload> degradations = new CopyOnWriteArrayList<>();
+        AtomicInteger connections = new AtomicInteger();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        LoopbackClient client = null;
+        Future<?> controlTask = null;
+        try (HfxEngineController c = controller()) {
+            c.addEventListener((name, payload) -> {
+                if (IpcEvents.RAIL_STATUS.equals(name)) {
+                    String json = IpcJson.toJson(payload);
+                    if (json.contains("WAITING")) listening.countDown();
+                    if (json.contains("CONNECTED")) accepted.countDown();
+                }
+                if (IpcEvents.SESSION_STATE_CHANGED.equals(name)) {
+                    if (c.getState() == SessionState.DISCOVERING && accepted.getCount() == 0) {
+                        aborted.countDown();
+                    }
+                    if (c.getState() == SessionState.CONNECTED) {
+                        connections.incrementAndGet();
+                        connected.countDown();
+                    }
+                }
+                if (IpcEvents.RAIL_DEGRADED.equals(name)) {
+                    degradations.add((IpcV2Dtos.RailChangePayload) payload);
+                    degraded.countDown();
+                }
+            });
+            int port;
+            try (ServerSocket reservation = new ServerSocket(0)) { port = reservation.getLocalPort(); }
+            result(c, "server.start", "{\"port\":" + port + ",\"localBufferCount\":16,\"remoteBufferCount\":16,"
+                    + "\"selectedRails\":[{\"name\":\"USB_ADB\",\"ip\":\"127.0.0.1\",\"railType\":\"ADB\",\"streamCount\":1}]}");
+            assertTrue("Server listening", listening.await(5, TimeUnit.SECONDS));
+            String firstSessionId;
+            try (Socket control = new Socket("127.0.0.1", port);
+                 Socket data = new Socket()) {
+                authenticateFirstDataRail(control, data, port);
+                assertTrue("First rail accepted", accepted.await(5, TimeUnit.SECONDS));
+                JsonObject first = result(c, "engine.get_snapshot", "{}");
+                assertEquals("CONNECTING", first.get("state").getAsString());
+                assertNotNull(first.get("sessionId"));
+                assertFalse(first.get("sessionId").isJsonNull());
+                firstSessionId = first.get("sessionId").getAsString();
+                assertFalse(firstSessionId.trim().isEmpty());
+                assertEquals(0, connections.get());
+                DataOutputStream out = new DataOutputStream(control.getOutputStream());
+                out.writeBoolean(true);
+                out.flush();
+                // Truncate before expectedStreams/degradedCount, after the rail created a session.
+                control.close();
+                assertTrue("Aborted attempt returns to discovery", aborted.await(5, TimeUnit.SECONDS));
+                IpcDtos.EngineSnapshot reset = IpcJson.fromJson(
+                        result(c, "engine.get_snapshot", "{}"), IpcDtos.EngineSnapshot.class);
+                assertEquals(SessionState.DISCOVERING, reset.state);
+                assertNull("Aborted session ID must be cleared", reset.sessionId);
+                assertNull("Aborted degradation must be cleared", reset.degradedReason);
+                assertEquals(0, connections.get());
+            }
+            client = new LoopbackClient("127.0.0.1", port, temporary.newFolder("retry-peer").getAbsolutePath()) {
+                @Override protected AdbRailPrepareResult prepareAdbRailBeforeDataConnect(List<ServerNetInterface> rails) {
+                    return AdbRailPrepareResult.failed("Synthetic unavailable ADB rail", true);
+                }
+            };
+            client.setClientCapabilities(ProtocolConstants.ALL_V4_5_CAPS);
+            assertTrue("Second handshake succeeds on the same listener", client.connect(new NoOpConnectCallback()));
+            final LoopbackClient connectedClient = client;
+            controlTask = executor.submit(() -> { connectedClient.start(null); return null; });
+            assertTrue("Recovery connected", connected.await(5, TimeUnit.SECONDS));
+            assertTrue("Recovery degradation emitted", degraded.await(5, TimeUnit.SECONDS));
+            assertEquals(1, connections.get());
+            assertEquals(1, degradations.size());
+            JsonObject event = IpcJson.toJsonObject(degradations.get(0));
+            assertNotNull(event.get("sessionId"));
+            assertFalse(event.get("sessionId").isJsonNull());
+            String secondSessionId = event.get("sessionId").getAsString();
+            assertFalse(secondSessionId.trim().isEmpty());
+            assertFalse("Recovery must allocate a new session ID", firstSessionId.equals(secondSessionId));
+            JsonObject snapshot = result(c, "engine.get_snapshot", "{}");
+            assertEquals("CONNECTED", snapshot.get("state").getAsString());
+            assertEquals(secondSessionId, snapshot.get("sessionId").getAsString());
+            assertEquals("ADB_DEVICE_UNAVAILABLE", event.get("reasonCode").getAsString());
+            assertEquals(event.get("reasonCode"), snapshot.get("degradedReason"));
+            assertTrue(event.toString().contains("USB_ADB"));
+            assertTrue(event.get("controlSessionAlive").getAsBoolean());
+            assertTrue(client.isControlSessionAlive());
+            assertFalse("Recovery control loop stays alive", controlTask.isDone());
+        } finally {
+            if (client != null) client.requestShutdown();
+            executor.shutdownNow();
+            assertTrue("Recovery client executor terminates", executor.awaitTermination(5, TimeUnit.SECONDS));
+            if (controlTask != null) controlTask.get(1, TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void shellSourcesAndV1AidlRemainIsolatedAndFrozen() throws Exception {
         String main = source("java/top/weixiansen574/hybridfilexfer/MainActivity.java");
         for (String forbidden : Arrays.asList("ClientActivity", "HFXServer", "HFXClient", "Shizuku.pingBinder",
@@ -327,6 +434,41 @@ public class AndroidShellIsolationAndV2IpcTest {
             assertFalse(name, name.startsWith("android.") || name.startsWith("androidx.")
                     || name.contains("PrintStream") || name.endsWith("Activity") || name.contains(".listadapter."));
         }
+    }
+
+    private static void authenticateFirstDataRail(Socket control, Socket data, int port) throws Exception {
+        control.setSoTimeout(5000);
+        DataOutputStream out = new DataOutputStream(control.getOutputStream());
+        DataInputStream in = new DataInputStream(control.getInputStream());
+        out.write(ProtocolConstants.MAGIC_CONTROL_BYTES);
+        out.writeInt(ProtocolConstants.VERSION_CODE);
+        out.writeInt(ProtocolConstants.ALL_V4_5_CAPS);
+        out.writeUTF("truncated-handshake-test");
+        out.write(new byte[ProtocolConstants.NONCE_LENGTH]);
+        out.writeByte(1);
+        out.flush();
+        assertTrue("Control hello accepted", in.readBoolean());
+        assertEquals(ProtocolConstants.VERSION_CODE, in.readInt());
+        assertTrue("Decoupled rails negotiated",
+                (in.readInt() & ProtocolConstants.CAP_DECOUPLED_DATA_RAILS) != 0);
+        assertFalse("Loopback fixture requires no pairing", in.readBoolean());
+        byte[] token = new byte[ProtocolConstants.SESSION_TOKEN_LENGTH];
+        in.readFully(token);
+        assertTrue(in.readInt() > 0);
+        int railCount = in.readInt();
+        assertTrue("At least one data rail required", railCount > 0);
+        for (int i = 0; i < railCount; i++) {
+            in.readUTF();
+            in.readUnsignedByte();
+            assertEquals("One stream per rail", 1, in.readUnsignedByte());
+            in.readFully(new byte[in.readUnsignedByte()]);
+            in.readFully(new byte[in.readUnsignedByte()]);
+        }
+        data.connect(new InetSocketAddress("127.0.0.1", port), 2000);
+        data.setSoTimeout(2000);
+        data.getOutputStream().write(DataChannelHandshake.encodeClientHello(token, 0, 0).array());
+        data.getOutputStream().flush();
+        assertEquals("Data hello authenticated", DataChannelHandshake.ACK_OK, data.getInputStream().read());
     }
 
     private static String source(String relative) throws IOException {

@@ -20,6 +20,9 @@ public interface ServerHandshakeCallback {
 
     void onAcceptFailed(String name);
 
+    default void onHandshakeAborted(String reason) {
+    }
+
     /**
      * Zero-retry structured degradation notice emitted under {@code CAP_DECOUPLED_DATA_RAILS} /
      * {@code CAP_RAIL_DEGRADED_EVENT} while the L2 control session stays alive.

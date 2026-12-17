@@ -259,6 +259,12 @@ public class IpcV2ContractEngine {
         return this.sessionId;
     }
 
+    public void updateConnectedPeerDeviceId(String peerId) {
+        if (peerId != null && !peerId.trim().isEmpty()) {
+            this.connectedPeerDeviceId = peerId.trim();
+        }
+    }
+
     public void clearSession() {
         this.sessionId = null;
         this.connectedPeerDeviceId = null;
