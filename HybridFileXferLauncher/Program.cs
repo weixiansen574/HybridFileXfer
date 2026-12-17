@@ -199,6 +199,10 @@ public static class Program
     private static async Task StartQrPairingAsync(EngineStdioBridge bridge, CancellationToken ct)
     {
         var result = await bridge.CallAsync("pair.start_qr", new { ttlSeconds = 120, pngSize = 480 }, ct);
+        if (result.TryGetProperty("port", out var portEl))
+        {
+            Console.WriteLine($"[HybridFileXfer] Pairing TCP port: {portEl.GetInt32()}");
+        }
         if (result.TryGetProperty("qrPngPath", out var pathEl))
         {
             Console.WriteLine($"[HybridFileXfer] QR PNG ready: {pathEl.GetString()}");
@@ -418,7 +422,7 @@ public static class Program
     private static int RunJobObjectSelfTest()
     {
         ChildProcessJobObject.VerifySelfTest();
-        Console.WriteLine("[PASS] Win32 Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) verified.");
+        Console.WriteLine("[PASS] Win32 Job Object: CREATE_SUSPENDED -> assign -> resume, job-close kill, fail-closed attach rejection.");
         return 0;
     }
 

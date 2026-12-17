@@ -1,6 +1,5 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 
 namespace HybridFileXferLauncher;
@@ -11,7 +10,10 @@ namespace HybridFileXferLauncher;
 public sealed class EngineStdioBridge : IAsyncDisposable
 {
     private readonly Process _process;
-    private readonly ChildProcessJobObject? _jobObject;
+    private readonly ChildProcessJobObject _jobObject;
+    private readonly StreamWriter _input;
+    private readonly StreamReader _output;
+    private readonly StreamReader _error;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
     private readonly CancellationTokenSource _cts = new();
@@ -40,61 +42,33 @@ public sealed class EngineStdioBridge : IAsyncDisposable
         }
     }
 
-    private EngineStdioBridge(Process process, ChildProcessJobObject? jobObject)
+    private EngineStdioBridge(Process process, ChildProcessJobObject jobObject,
+        StreamWriter input, StreamReader output, StreamReader error)
     {
         _process = process;
         _jobObject = jobObject;
+        _input = input;
+        _output = output;
+        _error = error;
     }
 
     public static EngineStdioBridge Start(string engineJarPath, IReadOnlyList<string>? extraEngineArgs = null)
     {
-        var psi = new ProcessStartInfo("java")
+        var java = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator)
+            .Select(directory => Path.Combine(directory.Trim('"'), "java.exe"))
+            .FirstOrDefault(File.Exists)
+            ?? throw new FileNotFoundException("java.exe was not found on PATH");
+        var arguments = new List<string>
         {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-            CreateNoWindow = true
+            "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8",
+            "-jar", Path.GetFullPath(engineJarPath), "--ipc=stdio"
         };
-
-        psi.ArgumentList.Add("-Dfile.encoding=UTF-8");
-        psi.ArgumentList.Add("-Dsun.stdout.encoding=UTF-8");
-        psi.ArgumentList.Add("-Dsun.stderr.encoding=UTF-8");
-        psi.ArgumentList.Add("-jar");
-        psi.ArgumentList.Add(engineJarPath);
-        psi.ArgumentList.Add("--ipc=stdio");
-
-        if (extraEngineArgs != null)
-        {
-            foreach (var arg in extraEngineArgs)
-            {
-                psi.ArgumentList.Add(arg);
-            }
-        }
-
-        var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
-        if (!proc.Start())
-        {
-            throw new InvalidOperationException("Failed to start hfx-engine Java process.");
-        }
-
-        ChildProcessJobObject? jobObject = null;
-        try
-        {
-            jobObject = new ChildProcessJobObject();
-            jobObject.AssignProcess(proc);
-        }
-        catch (Exception ex)
-        {
-            jobObject?.Dispose();
-            jobObject = null;
-            Console.Error.WriteLine($"[WARN] Could not attach Win32 Job Object to child JVM: {ex.Message}");
-        }
-
-        var bridge = new EngineStdioBridge(proc, jobObject);
+        if (extraEngineArgs != null) arguments.AddRange(extraEngineArgs);
+        var jobObject = new ChildProcessJobObject();
+        var proc = ChildProcessJobObject.StartProcess(java, arguments, jobObject,
+            out var input, out var output, out var error, out _);
+        var bridge = new EngineStdioBridge(proc, jobObject, input, output, error);
         proc.Exited += (_, _) =>
         {
             var code = 0;
@@ -106,6 +80,7 @@ public sealed class EngineStdioBridge : IAsyncDisposable
             bridge.Exited?.Invoke(code);
         };
 
+        proc.EnableRaisingEvents = true;
         bridge._stdoutLoop = Task.Run(() => bridge.ReadStdoutAsync(bridge._cts.Token));
         bridge._stderrLoop = Task.Run(() => bridge.ReadStderrAsync(bridge._cts.Token));
         return bridge;
@@ -134,8 +109,8 @@ public sealed class EngineStdioBridge : IAsyncDisposable
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await _process.StandardInput.WriteLineAsync(line).ConfigureAwait(false);
-                await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+                await _input.WriteLineAsync(line.AsMemory(), ct).ConfigureAwait(false);
+                await _input.FlushAsync(ct).ConfigureAwait(false);
             }
             finally
             {
@@ -165,7 +140,7 @@ public sealed class EngineStdioBridge : IAsyncDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                var line = await _process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
+                var line = await _output.ReadLineAsync(ct).ConfigureAwait(false);
                 if (line == null)
                 {
                     break;
@@ -213,7 +188,7 @@ public sealed class EngineStdioBridge : IAsyncDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                var line = await _process.StandardError.ReadLineAsync(ct).ConfigureAwait(false);
+                var line = await _error.ReadLineAsync(ct).ConfigureAwait(false);
                 if (line == null)
                 {
                     break;
@@ -244,7 +219,7 @@ public sealed class EngineStdioBridge : IAsyncDisposable
             if (!HasExited)
             {
                 TrySendBestEffortShutdownAndCloseStdin();
-                var waitMs = (int)Math.Clamp(gracefulTimeout.TotalMilliseconds, 100, 3500);
+                var waitMs = (int)Math.Clamp(gracefulTimeout.TotalMilliseconds, 100, 2400);
                 try
                 {
                     _process.WaitForExit(waitMs);
@@ -264,50 +239,33 @@ public sealed class EngineStdioBridge : IAsyncDisposable
     {
         try
         {
-            var id = Interlocked.Increment(ref _nextId);
-            var shutdownJson = $"{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"engine.shutdown\"}}";
-            if (_writeLock.Wait(200))
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+            var token = timeout.Token;
+            var shutdown = Task.Run(async () =>
             {
-                try
-                {
-                    _process.StandardInput.WriteLine(shutdownJson);
-                    _process.StandardInput.Flush();
-                    _process.StandardInput.Close();
-                }
-                finally
-                {
-                    _writeLock.Release();
-                }
-            }
-            else
-            {
-                _process.StandardInput.Close();
-            }
+                try { await CallAsync("engine.shutdown", null, token).ConfigureAwait(false); }
+                catch { }
+            });
+            shutdown.Wait(150);
         }
         catch
         {
+        }
+        finally
+        {
+            try { _input.BaseStream.Close(); } catch { }
         }
     }
 
     private void ForceKillAndReleaseJob()
     {
+        // Closing our job terminates only its members, including descendants of the JVM.
+        _jobObject.Dispose();
         try
         {
-            if (!HasExited)
-            {
-                _process.Kill(entireProcessTree: true);
-                _process.WaitForExit(1000);
-            }
+            if (!HasExited) _process.WaitForExit(800);
         }
-        catch
-        {
-        }
-
-        try
-        {
-            _jobObject?.Dispose();
-        }
-        catch
+        catch (InvalidOperationException)
         {
         }
     }
@@ -323,10 +281,12 @@ public sealed class EngineStdioBridge : IAsyncDisposable
         {
             if (Interlocked.Exchange(ref _terminated, 1) == 0 && !HasExited)
             {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2500));
+                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1000));
+                var shutdownToken = shutdownCts.Token;
                 try
                 {
-                    await CallAsync("engine.shutdown", null, shutdownCts.Token).ConfigureAwait(false);
+                    await Task.Run(() => CallAsync("engine.shutdown", null, shutdownToken))
+                        .WaitAsync(shutdownToken).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -334,7 +294,8 @@ public sealed class EngineStdioBridge : IAsyncDisposable
 
                 try
                 {
-                    _process.StandardInput.Close();
+                    // Discard buffered data: EOF must never block flushing a full pipe.
+                    _input.BaseStream.Close();
                 }
                 catch
                 {
@@ -342,7 +303,7 @@ public sealed class EngineStdioBridge : IAsyncDisposable
 
                 try
                 {
-                    using var exitWaitCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(2500));
+                    using var exitWaitCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1000));
                     await _process.WaitForExitAsync(exitWaitCts.Token).ConfigureAwait(false);
                 }
                 catch
@@ -361,8 +322,40 @@ public sealed class EngineStdioBridge : IAsyncDisposable
             catch
             {
             }
-            _writeLock.Dispose();
-            _cts.Dispose();
+            // Pipe operations may still be unwinding cancellation. Do not dispose their
+            // synchronization objects underneath a pending writer/reader.
+            _input.BaseStream.Dispose();
+            _output.Dispose();
+            _error.Dispose();
         }
+    }
+
+    internal static void VerifyShutdownSelfTest()
+    {
+        // A live child that never reads stdin exercises a full pipe and a stalled RPC.
+        using var job = new ChildProcessJobObject();
+        var process = ChildProcessJobObject.StartProcess(Path.Combine(Environment.SystemDirectory, "ping.exe"),
+            ["-n", "60", "127.0.0.1"], job, out var input, out var output, out var error, out _);
+        var bridge = new EngineStdioBridge(process, job, input, output, error);
+        var blockedWrite = Task.Run(() => bridge.CallAsync("blocked", new { data = new string('x', 1024 * 1024) }));
+        if (!SpinWait.SpinUntil(() => bridge._writeLock.CurrentCount == 0, 1000))
+        {
+            bridge.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            throw new InvalidOperationException("Backpressure self-test did not fill stdin");
+        }
+        var timer = Stopwatch.StartNew();
+        bridge.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        if (timer.ElapsedMilliseconds >= 3500 || job.IsActive)
+        {
+            throw new InvalidOperationException("Backpressure shutdown exceeded the bounded lifecycle budget");
+        }
+        try
+        {
+            blockedWrite.WaitAsync(TimeSpan.FromMilliseconds(500)).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+        }
+        Console.WriteLine($"[PASS] Stalled RPC + stdin backpressure DisposeAsync: {timer.ElapsedMilliseconds}ms (<3500ms)");
     }
 }

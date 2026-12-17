@@ -332,6 +332,12 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Build LIFE-01 Engine JAR for every Windows run
+        shell: pwsh
+        run: |
+          .\gradlew.bat :pc-engine:shadowJar --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Test Core, PC Engine & PC Shell on Windows
         if: ${{ needs.changes.outputs.is_full == 'true' || needs.changes.outputs.run_core == 'true' || needs.changes.outputs.run_pc_engine == 'true' || needs.changes.outputs.run_pc_shell == 'true' }}
         shell: pwsh
@@ -352,6 +358,13 @@ jobs:
           & $exe --verify-toast-xml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $exe --verify-job-object
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify LIFE-01 Windows normal and forced host exit
+        shell: pwsh
+        run: |
+          $engineJar = (Get-ChildItem pc-engine/build/libs/hfx-engine-*.jar | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify_life01_windows.ps1 -EngineJar $engineJar
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify PowerShell Scripts AST Syntax (scripts/*.ps1 & .github/scripts/*.ps1)
