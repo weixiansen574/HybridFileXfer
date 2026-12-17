@@ -41,6 +41,7 @@ import top.weixiansen574.hybridfilexfer.core.bean.RemoteFile;
 import top.weixiansen574.hybridfilexfer.core.bean.ServerNetInterface;
 import top.weixiansen574.hybridfilexfer.core.callback.ServerHandshakeCallback;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcEvents;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcMethods;
@@ -593,7 +594,11 @@ public class PairingAndAutoConnectE2ETest {
             mobile.auth.secrets.put(pc.getDeviceId(), secret);
 
             CopyOnWriteArrayList<String> warningCodes = new CopyOnWriteArrayList<>();
+            CopyOnWriteArrayList<IpcV2Dtos.RailChangePayload> degradedEvents = new CopyOnWriteArrayList<>();
             pc.addEventListener((ev, payload) -> {
+                if (IpcEvents.RAIL_DEGRADED.equals(ev) && payload instanceof IpcV2Dtos.RailChangePayload) {
+                    degradedEvents.add((IpcV2Dtos.RailChangePayload) payload);
+                }
                 if (IpcEvents.DIAGNOSTIC_WARNING.equals(ev)
                         && payload instanceof IpcPayloads.DiagnosticWarningPayload) {
                     warningCodes.add(((IpcPayloads.DiagnosticWarningPayload) payload).code);
@@ -611,6 +616,9 @@ public class PairingAndAutoConnectE2ETest {
             assertEquals(SessionState.CONNECTED, pc.getState());
             assertTrue("Must emit ADB_RAIL_SKIPPED_FALLBACK warning",
                     warningCodes.contains("ADB_RAIL_SKIPPED_FALLBACK"));
+            assertFalse("Fallback must emit rail.degraded", degradedEvents.isEmpty());
+            assertEquals("ADB_DEVICE_UNAVAILABLE", degradedEvents.get(0).reasonCode);
+            assertEquals(Boolean.TRUE, degradedEvents.get(0).controlSessionAlive);
             assertEquals(Arrays.asList("rndis0", "wlan0"), mobile.server.getDistinctRailNames());
 
             // Also verify MdnsManager ranks real IP ahead of loopback 127.0.0.1

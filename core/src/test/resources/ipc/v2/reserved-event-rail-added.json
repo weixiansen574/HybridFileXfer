@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "method": "rail.added",
+  "params": {
+    "railId": 2,
+    "rail": {
+      "railId": 2,
+      "name": "ncm0",
+      "type": "USB_NIC",
+      "address": "10.94.81.203",
+      "streamCount": 2,
+      "state": "CONNECTED",
+      "udcPhysicalSpeed": "super-speed-plus"
+    },
+    "reasonCode": "HOTPLUG_ATTACHED",
+    "controlSessionAlive": true,
+    "snapshotRevision": 16,
+    "sessionId": "sess-000011112222",
+    "networkEpoch": 4
+  }
+}

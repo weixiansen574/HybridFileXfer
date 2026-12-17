@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": 26,
+  "result": {
+    "quickPaths": [
+      {
+        "id": "remote:peer_quick_paths_unavailable",
+        "kind": "HOME_OVERRIDE",
+        "side": "remote",
+        "ownerDeviceId": "legacy-peer-01",
+        "labelKey": "quick_path.remote_home",
+        "path": "/",
+        "available": false,
+        "unavailableReason": "PEER_CAPABILITY_ABSENT"
+      }
+    ],
+    "snapshotRevision": 13
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.reconnect_changed",
+  "params": {
+    "reconnectStatus": {
+      "phase": "WAITING",
+      "attempt": 1,
+      "nextRetryAtEpochMs": 1765900001000,
+      "currentBackoffMs": 1000,
+      "lastFailureCode": "CONTROL_EOF"
+    },
+    "recoveryActionHint": {
+      "code": "RECONNECT_OR_REPAIR",
+      "messageKey": "recovery.reconnect_or_repair",
+      "commandMethod": "session.connect",
+      "commandParams": {
+        "mode": "auto"
+      },
+      "requiresUserAction": false
+    },
+    "snapshotRevision": 14
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "error": {
+    "code": -32602,
+    "message": "Requested schema range [3, 4] is unsupported",
+    "data": {
+      "reasonCode": "IPC_SCHEMA_UNSUPPORTED",
+      "supportedIpcSchemaVersions": [
+        1,
+        2
+      ]
+    }
+  }
+}

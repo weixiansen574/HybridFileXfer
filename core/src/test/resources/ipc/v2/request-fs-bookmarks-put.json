@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "id": 24,
+  "method": "fs.bookmarks.put",
+  "params": {
+    "side": "local",
+    "ownerDeviceId": "pc-fixture-01",
+    "path": "D:\\Projects"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 29,
+  "error": {
+    "code": -32002,
+    "message": "Explicit user confirmation required for privileged runtime tuning or proxy coordination",
+    "data": {
+      "reasonCode": "CONFIRMATION_REQUIRED"
+    }
+  }
+}

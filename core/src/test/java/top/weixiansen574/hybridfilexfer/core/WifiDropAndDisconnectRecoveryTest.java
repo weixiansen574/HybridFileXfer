@@ -36,6 +36,7 @@ import top.weixiansen574.hybridfilexfer.core.callback.ClientCallBack;
 import top.weixiansen574.hybridfilexfer.core.callback.ConnectServerCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.ServerHandshakeCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.TransferFileCallback;
+import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
 import top.weixiansen574.hybridfilexfer.core.protocol.RailType;
 
 import static org.junit.Assert.assertFalse;
@@ -186,10 +187,9 @@ public class WifiDropAndDisconnectRecoveryTest {
         }
 
         @Override
-        public boolean connect(ConnectServerCallback callback) throws IOException {
-            // Connect using parent logic, except override port routing is not exposed per-rail,
-            // so tests use a custom proxy-aware multi-rail setup via connectWithPerRailPort below.
-            return super.connect(callback);
+        protected int resolveDataChannelPort(ServerNetInterface rail) {
+            return "wlan0".equals(rail.name) && wifiProxyPort > 0
+                    ? wifiProxyPort : super.resolveDataChannelPort(rail);
         }
 
         @Override public ByteBuffer createBuffer(int size) { return ByteBuffer.allocateDirect(size); }
@@ -462,6 +462,104 @@ public class WifiDropAndDisconnectRecoveryTest {
         } finally {
             server.close();
             exec.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 20000)
+    public void testV45BlackholedHandshakeKeepsControlWithSurvivingRail() throws Exception {
+        verifyBlackholedHandshakeAndBoundedTeardown(true);
+    }
+
+    @Test(timeout = 20000)
+    public void testV45BlackholedHandshakeKeepsControlWithoutDataRails() throws Exception {
+        verifyBlackholedHandshakeAndBoundedTeardown(false);
+    }
+
+    private void verifyBlackholedHandshakeAndBoundedTeardown(boolean keepAdbRail) throws Exception {
+        LocalServer server = new LocalServer();
+        server.setServerCapabilities(ProtocolConstants.ALL_V4_5_CAPS);
+        server.setPreferredBlockSize(64 * 1024);
+        File serverRoot = tempFolder.newFolder();
+        File clientRoot = tempFolder.newFolder();
+        CountDownLatch listening = new CountDownLatch(1);
+        CountDownLatch connected = new CountDownLatch(1);
+        AtomicInteger acceptFailures = new AtomicInteger();
+        ExecutorService executor = Executors.newCachedThreadPool(r -> {
+            Thread thread = new Thread(r, "test-blackholed-handshake");
+            thread.setDaemon(true);
+            return thread;
+        });
+        ProxyRoutingClient client = null;
+        // The sink accepts TCP into its backlog but never sends a data-hello acknowledgement.
+        try (ServerSocketChannel sink = ServerSocketChannel.open()) {
+            sink.bind(new InetSocketAddress("127.0.0.1", 0));
+            try (FaultyWifiProxy proxy = new FaultyWifiProxy(
+                    ((InetSocketAddress) sink.getLocalAddress()).getPort())) {
+                proxy.blackholeBothSides();
+                InetAddress loopback = InetAddress.getByName("127.0.0.1");
+                ServerNetInterface wifi = new ServerNetInterface("wlan0", loopback, null, RailType.WIFI, 1);
+                List<ServerNetInterface> rails = keepAdbRail ? Arrays.asList(wifi,
+                        new ServerNetInterface("USB_ADB", loopback, null, RailType.ADB, 1))
+                        : Collections.singletonList(wifi);
+                Future<?> serverTask = executor.submit(() -> {
+                    server.startServer(0, rails, 16, 16, new NoOpHandshakeCallback() {
+                        @Override public void onServerStarted() { listening.countDown(); }
+                        @Override public void onAcceptFailed(String name) { acceptFailures.incrementAndGet(); }
+                        @Override public void onConnectSuccess() { connected.countDown(); }
+                    });
+                    server.startControlLoop(new NoOpClientCallback());
+                    return null;
+                });
+                assertTrue(listening.await(5, TimeUnit.SECONDS));
+                client = new ProxyRoutingClient("127.0.0.1", server.getBoundPort(),
+                        clientRoot.getAbsolutePath(), proxy.getPort());
+                client.setClientCapabilities(ProtocolConstants.ALL_V4_5_CAPS);
+                client.setDecoupledRailConnectTimeoutMs(300);
+                final ProxyRoutingClient activeClient = client;
+                Future<Boolean> connectTask = executor.submit(() -> activeClient.connect(new NoOpConnectCallback()));
+                assertTrue("Blackhole must receive a real TCP connection", proxy.awaitConnection(3000));
+                assertTrue("Blackholed rail must not abort L2", connectTask.get(6, TimeUnit.SECONDS));
+                assertTrue(connected.await(3, TimeUnit.SECONDS));
+                org.junit.Assert.assertEquals(0, acceptFailures.get());
+                org.junit.Assert.assertEquals(keepAdbRail, client.hasActiveDataRails());
+                org.junit.Assert.assertEquals(keepAdbRail, server.hasActiveDataRails());
+                org.junit.Assert.assertEquals(1, client.getDegradedRails().size());
+                org.junit.Assert.assertEquals("wlan0", client.getDegradedRails().get(0).name);
+                org.junit.Assert.assertEquals("DATA_RAIL_UNREACHABLE", client.getDegradedRails().get(0).reasonCode);
+                org.junit.Assert.assertEquals(1, server.getDegradedRails().size());
+                Future<?> clientLoop = executor.submit(() -> {
+                    activeClient.start(new NoOpClientCallback());
+                    return null;
+                });
+                for (int i = 0; i < 3; i++) {
+                    assertTrue("Client L2 must remain connected", client.isControlSessionAlive());
+                    assertTrue("Server L2 must remain connected", server.isControlSessionAlive());
+                    assertTrue(client.listRemoteFiles(serverRoot.getAbsolutePath()).isEmpty());
+                    assertTrue(server.listClientFiles(clientRoot.getAbsolutePath()).isEmpty());
+                    assertTrue(client.fetchPeerQuickPaths().isEmpty());
+                }
+                org.junit.Assert.assertEquals(0, client.getAllocatedBufferCount());
+                org.junit.Assert.assertEquals(0, server.getAllocatedBufferCount());
+                long started = System.nanoTime();
+                long deadline = started + TimeUnit.MILLISECONDS.toNanos(3500);
+                Future<?> clientDisconnect = executor.submit(activeClient::disconnectGracefully);
+                Future<?> serverDisconnect = executor.submit(server::disconnect);
+                clientDisconnect.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                serverDisconnect.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                clientLoop.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                serverTask.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                long elapsed = System.nanoTime() - started;
+                assertTrue("Blackhole teardown must take strictly <3500ms; took "
+                        + TimeUnit.NANOSECONDS.toMillis(elapsed) + "ms",
+                        elapsed < TimeUnit.MILLISECONDS.toNanos(3500));
+                assertFalse(client.isControlSessionAlive());
+                assertFalse(server.isControlSessionAlive());
+            }
+        } finally {
+            if (client != null) client.disconnectGracefully();
+            server.close();
+            executor.shutdownNow();
+            assertTrue("Blackhole test workers must stop", executor.awaitTermination(3, TimeUnit.SECONDS));
         }
     }
 

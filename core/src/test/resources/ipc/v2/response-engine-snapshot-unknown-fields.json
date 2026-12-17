@@ -1,0 +1,51 @@
+{
+  "jsonrpc": "2.0",
+  "id": 13,
+  "result": {
+    "engineRole": "pc",
+    "protocolVersion": 400,
+    "engineVersion": "4.0.0",
+    "state": "CONNECTED",
+    "deviceId": "pc-fixture-01",
+    "deviceName": "WORKSTATION-LAB",
+    "vpnActive": false,
+    "nics": [],
+    "rails": [
+      {
+        "railId": 0,
+        "name": "wlan0",
+        "type": "WIFI",
+        "address": "192.168.50.20",
+        "streamCount": 1,
+        "state": "CONNECTED",
+        "futureNestedField": {
+          "x": 42,
+          "tags": [
+            "v5"
+          ]
+        }
+      }
+    ],
+    "trustedPeers": [],
+    "discoveredPeers": [],
+    "remoteHomeDir": "/",
+    "remoteFileSystem": 0,
+    "ipcSchemaVersion": 2,
+    "capabilities": [
+      "diag.events.v1",
+      "policy.v1",
+      "auth.report.v1",
+      "routing.diagnostics.v1",
+      "routing.guidance.v1",
+      "fs.quick_paths.v1",
+      "fs.bookmarks.v1",
+      "session.reconnect.v1",
+      "rail.degraded.v1"
+    ],
+    "snapshotRevision": 99,
+    "futureTopLevelObject": {
+      "experimental": true
+    },
+    "futureScalar": "ignored-safely"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "engine.negotiate",
+  "params": {
+    "minIpcSchemaVersion": 1,
+    "maxIpcSchemaVersion": 2,
+    "requestedCapabilities": [
+      "diag.events.v1",
+      "policy.v1",
+      "auth.report.v1",
+      "routing.diagnostics.v1",
+      "routing.guidance.v1",
+      "fs.quick_paths.v1",
+      "fs.bookmarks.v1",
+      "session.reconnect.v1",
+      "rail.degraded.v1"
+    ]
+  }
+}

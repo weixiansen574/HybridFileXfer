@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 31,
+  "error": {
+    "code": -32602,
+    "message": "Unknown or disallowed transfer policy patch field: rawSysfsCmd",
+    "data": {
+      "reasonCode": "INVALID_POLICY_FIELD",
+      "field": "rawSysfsCmd"
+    }
+  }
+}

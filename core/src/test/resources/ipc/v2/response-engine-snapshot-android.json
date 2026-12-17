@@ -1,0 +1,236 @@
+{
+  "jsonrpc": "2.0",
+  "id": null,
+  "result": {
+    "engineRole": "android",
+    "protocolVersion": 400,
+    "engineVersion": "4.0.0",
+    "state": "CONNECTED",
+    "deviceId": "android-fixture-01",
+    "deviceName": "LabPhone-13",
+    "udcSpeed": "super-speed",
+    "vpnActive": false,
+    "nics": [
+      {
+        "name": "wlan0",
+        "displayName": "wlan0",
+        "ip": "192.168.50.20",
+        "prefixLength": 24,
+        "railType": "WIFI",
+        "recommended": true,
+        "selected": true,
+        "usbNic": false,
+        "vpn": false
+      }
+    ],
+    "rails": [
+      {
+        "railId": 0,
+        "name": "USB_ADB",
+        "type": "ADB",
+        "address": "127.0.0.1",
+        "streamCount": 2,
+        "state": "DEGRADED",
+        "udcSpeed": "super-speed",
+        "udcPhysicalSpeed": "super-speed",
+        "lastError": "ADB device unavailable",
+        "degradedReason": "ADB_DEVICE_UNAVAILABLE"
+      }
+    ],
+    "trustedPeers": [],
+    "discoveredPeers": [],
+    "remoteHomeDir": "D:\\Transfer",
+    "remoteFileSystem": 1,
+    "ipcSchemaVersion": 2,
+    "capabilities": [
+      "diag.events.v1",
+      "policy.v1",
+      "auth.report.v1",
+      "routing.diagnostics.v1",
+      "routing.guidance.v1",
+      "fs.quick_paths.v1",
+      "fs.bookmarks.v1",
+      "session.reconnect.v1",
+      "rail.degraded.v1"
+    ],
+    "snapshotRevision": 8,
+    "sessionId": "sess-aaaabbbbcccc",
+    "networkEpoch": 3,
+    "quickPaths": [
+      {
+        "id": "local:home_override",
+        "kind": "HOME_OVERRIDE",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "quick_path.home_override",
+        "path": "D:\\Transfer",
+        "available": true
+      },
+      {
+        "id": "local:desktop",
+        "kind": "DESKTOP",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "quick_path.desktop",
+        "path": "C:\\Users\\Fixture\\Desktop",
+        "available": true
+      },
+      {
+        "id": "local:downloads",
+        "kind": "DOWNLOADS",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "quick_path.downloads",
+        "path": "C:\\Users\\Fixture\\Downloads",
+        "available": true
+      },
+      {
+        "id": "fav-0123456789abcdef",
+        "kind": "FAVORITE",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "Projects",
+        "path": "D:\\Projects",
+        "available": true
+      }
+    ],
+    "reconnectPolicy": {
+      "enabled": false,
+      "trustedPeersOnly": true,
+      "initialBackoffMs": 1000,
+      "maxBackoffMs": 30000,
+      "multiplier": 2.0,
+      "jitterRatio": 0.1,
+      "maxAttempts": 5
+    },
+    "reconnectStatus": {
+      "phase": "IDLE",
+      "attempt": 0
+    },
+    "udcPhysicalSpeed": "super-speed",
+    "degradedReason": "ADB_DEVICE_UNAVAILABLE",
+    "railEditLockedReason": "HOTPLUG_RESERVED_V4_5_B",
+    "authPathReport": {
+      "requestedTier": "T1",
+      "effectiveTier": "T1",
+      "derivedTier": "T1",
+      "providerId": "shizuku-adb-shell",
+      "status": "READY",
+      "capabilities": [
+        "APP_STORAGE_IO",
+        "ANDROID_DATA_OBB_IO"
+      ],
+      "unlockedCapabilities": [
+        "APP_STORAGE_IO",
+        "ANDROID_DATA_OBB_IO"
+      ],
+      "channels": [
+        {
+          "channelId": "shizuku",
+          "transport": "BINDER",
+          "available": true,
+          "observedUid": 2000,
+          "status": "READY",
+          "elapsedMs": 14,
+          "capabilities": [
+            "ANDROID_DATA_OBB_IO"
+          ]
+        }
+      ],
+      "elapsedMs": 14,
+      "requiresUserAction": false
+    },
+    "effectivePolicyReport": {
+      "requestedRevision": 2,
+      "effectiveRevision": 2,
+      "effectiveConfig": {
+        "revision": 2,
+        "mode": "AUTO",
+        "requestedTier": "T1",
+        "railEnabled": {
+          "USB_ADB": true,
+          "wlan0": true
+        },
+        "usbAdbEnabled": true,
+        "ncmEnabled": true,
+        "usbRuntimeTuningEnabled": false,
+        "wifiRuntimeTuningEnabled": false,
+        "proxyCoordinationEnabled": false,
+        "socketBufferMode": "AUTO",
+        "schedulingMode": "AUTO"
+      },
+      "decisions": [
+        {
+          "key": "usbRuntimeTuningEnabled",
+          "requestedValue": "false",
+          "effectiveValue": "false",
+          "reasonCode": "DEFAULT_SAFE",
+          "requiredTier": "T3"
+        }
+      ],
+      "rollbackState": "IDLE"
+    },
+    "advisorRecommendations": [
+      {
+        "id": "rec-socket-buffer-auto",
+        "basedOnPolicyRevision": 2,
+        "basedOnNetworkEpoch": 3,
+        "reasonCode": "SOCKET_BUFFER_AUTO_TUNING",
+        "titleKey": "advisor.socket_buffer_auto.title",
+        "detailKey": "advisor.socket_buffer_auto.detail",
+        "riskLevel": "LOW",
+        "requiresConfirmation": false,
+        "patch": {
+          "socketBufferMode": "AUTO"
+        },
+        "expectedBenefitKey": "advisor.socket_buffer_auto.benefit"
+      }
+    ],
+    "routingDiagnosticReport": {
+      "networkEpoch": 3,
+      "sampledAtEpochMs": 1765900000000,
+      "scope": "RFC1918_ONLY",
+      "dnsClassification": "FAKE_IP",
+      "observationMode": "BIDIRECTIONAL_PROBE",
+      "directions": [
+        {
+          "direction": "PC_TO_ANDROID",
+          "railId": 0,
+          "sourceBindingStatus": "BOUND_SAME_SUBNET",
+          "observedPath": "DIRECT",
+          "rttMicros": 620,
+          "confidence": "HIGH"
+        },
+        {
+          "direction": "ANDROID_TO_PC",
+          "railId": 0,
+          "sourceBindingStatus": "TUN_EBPF_SUSPECTED",
+          "observedPath": "INTERCEPTED",
+          "rttMicros": 14800,
+          "failureCode": "FAKE_IP_OR_TPROXY_INTERCEPT",
+          "confidence": "MEDIUM"
+        }
+      ],
+      "confidence": "MEDIUM",
+      "evidenceCodes": [
+        "FAKE_IP_RANGE_198_18",
+        "ASYMMETRIC_RTT_DELTA"
+      ],
+      "status": "INTERCEPTED_SUSPECTED"
+    },
+    "proxyBypassGuidanceCards": [
+      {
+        "id": "card-bypass-rfc1918-uid",
+        "networkEpoch": 3,
+        "reasonCode": "FAKE_IP_OR_TPROXY_INTERCEPT",
+        "category": "UID",
+        "titleKey": "routing.guidance.uid_bypass.title",
+        "detailKey": "routing.guidance.uid_bypass.detail",
+        "requiredTier": "T0",
+        "requiresConfirmation": true,
+        "recommendationId": "rec-socket-buffer-auto",
+        "available": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 19,
+  "method": "policy.apply_recommendation",
+  "params": {
+    "recommendationId": "rec-socket-buffer-auto",
+    "expectedRevision": 2,
+    "expectedNetworkEpoch": 3,
+    "confirmed": false
+  }
+}

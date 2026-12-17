@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "method": "rail.removed",
+  "params": {
+    "railId": 2,
+    "rail": {
+      "railId": 2,
+      "name": "ncm0",
+      "type": "USB_NIC",
+      "address": "10.94.81.203",
+      "streamCount": 2,
+      "state": "DOWN",
+      "degradedReason": "USB_UNPLUGGED"
+    },
+    "reasonCode": "USB_UNPLUGGED",
+    "controlSessionAlive": true,
+    "snapshotRevision": 17,
+    "sessionId": "sess-000011112222",
+    "networkEpoch": 5
+  }
+}

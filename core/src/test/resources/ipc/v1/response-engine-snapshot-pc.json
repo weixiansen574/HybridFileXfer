@@ -1,0 +1,50 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "engineRole": "pc",
+    "protocolVersion": 400,
+    "engineVersion": "4.0.0",
+    "state": "CONNECTED",
+    "deviceId": "pc-fixture-01",
+    "deviceName": "WORKSTATION-LAB",
+    "vpnActive": false,
+    "adb": {
+      "available": true,
+      "adbPath": "C:\\Tools\\adb.exe",
+      "version": "36.0.0",
+      "hasLibusb": true,
+      "hasDelayedAck": true,
+      "burstModeEnvInjected": true,
+      "recommendedStreams": 2
+    },
+    "nics": [
+      {
+        "name": "eth0",
+        "displayName": "USB 5GbE Adapter",
+        "ip": "192.168.50.10",
+        "prefixLength": 24,
+        "railType": "ETHERNET",
+        "recommended": true,
+        "selected": true,
+        "usbNic": false,
+        "vpn": false
+      }
+    ],
+    "rails": [
+      {
+        "railId": 0,
+        "name": "wlan0",
+        "type": "WIFI",
+        "address": "192.168.50.20",
+        "bindAddress": "192.168.50.10",
+        "streamCount": 2,
+        "state": "CONNECTED"
+      }
+    ],
+    "trustedPeers": [],
+    "discoveredPeers": [],
+    "remoteHomeDir": "/",
+    "remoteFileSystem": 1
+  }
+}

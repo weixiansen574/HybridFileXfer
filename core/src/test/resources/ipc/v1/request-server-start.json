@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "server.start",
+  "params": {
+    "port": 5740,
+    "ioMode": 0,
+    "selectedRails": [
+      {
+        "name": "wlan0",
+        "ip": "192.168.50.20",
+        "railType": "WIFI",
+        "streamCount": 2
+      }
+    ],
+    "localBufferCount": 256,
+    "remoteBufferCount": 512,
+    "authRequired": true,
+    "preferredBlockSize": 1048576
+  }
+}

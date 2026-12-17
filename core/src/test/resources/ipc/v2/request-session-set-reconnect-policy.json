@@ -1,0 +1,16 @@
+{
+  "jsonrpc": "2.0",
+  "id": 27,
+  "method": "session.set_reconnect_policy",
+  "params": {
+    "reconnectPolicy": {
+      "enabled": true,
+      "trustedPeersOnly": true,
+      "initialBackoffMs": 1000,
+      "maxBackoffMs": 16000,
+      "multiplier": 2.0,
+      "jitterRatio": 0.1,
+      "maxAttempts": 5
+    }
+  }
+}

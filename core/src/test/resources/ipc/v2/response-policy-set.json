@@ -1,0 +1,103 @@
+{
+  "jsonrpc": "2.0",
+  "id": 18,
+  "result": {
+    "ok": true,
+    "policy": {
+      "config": {
+        "revision": 2,
+        "mode": "AUTO",
+        "requestedTier": "T1",
+        "railEnabled": {
+          "USB_ADB": true,
+          "wlan0": true
+        },
+        "usbAdbEnabled": true,
+        "ncmEnabled": true,
+        "usbRuntimeTuningEnabled": false,
+        "wifiRuntimeTuningEnabled": false,
+        "proxyCoordinationEnabled": false,
+        "socketBufferMode": "AUTO",
+        "schedulingMode": "AUTO"
+      },
+      "effectivePolicyReport": {
+        "requestedRevision": 2,
+        "effectiveRevision": 2,
+        "effectiveConfig": {
+          "revision": 2,
+          "mode": "AUTO",
+          "requestedTier": "T1",
+          "railEnabled": {
+            "USB_ADB": true,
+            "wlan0": true
+          },
+          "usbAdbEnabled": true,
+          "ncmEnabled": true,
+          "usbRuntimeTuningEnabled": false,
+          "wifiRuntimeTuningEnabled": false,
+          "proxyCoordinationEnabled": false,
+          "socketBufferMode": "AUTO",
+          "schedulingMode": "AUTO"
+        },
+        "decisions": [
+          {
+            "key": "usbRuntimeTuningEnabled",
+            "requestedValue": "false",
+            "effectiveValue": "false",
+            "reasonCode": "DEFAULT_SAFE",
+            "requiredTier": "T3"
+          }
+        ],
+        "rollbackState": "IDLE"
+      },
+      "authPathReport": {
+        "requestedTier": "T1",
+        "effectiveTier": "T1",
+        "derivedTier": "T1",
+        "providerId": "shizuku-adb-shell",
+        "status": "READY",
+        "capabilities": [
+          "APP_STORAGE_IO",
+          "ANDROID_DATA_OBB_IO"
+        ],
+        "unlockedCapabilities": [
+          "APP_STORAGE_IO",
+          "ANDROID_DATA_OBB_IO"
+        ],
+        "channels": [
+          {
+            "channelId": "shizuku",
+            "transport": "BINDER",
+            "available": true,
+            "observedUid": 2000,
+            "status": "READY",
+            "elapsedMs": 14,
+            "capabilities": [
+              "ANDROID_DATA_OBB_IO"
+            ]
+          }
+        ],
+        "elapsedMs": 14,
+        "requiresUserAction": false
+      },
+      "recommendations": [
+        {
+          "id": "rec-socket-buffer-auto",
+          "basedOnPolicyRevision": 2,
+          "basedOnNetworkEpoch": 3,
+          "reasonCode": "SOCKET_BUFFER_AUTO_TUNING",
+          "titleKey": "advisor.socket_buffer_auto.title",
+          "detailKey": "advisor.socket_buffer_auto.detail",
+          "riskLevel": "LOW",
+          "requiresConfirmation": false,
+          "patch": {
+            "socketBufferMode": "AUTO"
+          },
+          "expectedBenefitKey": "advisor.socket_buffer_auto.benefit"
+        }
+      ]
+    },
+    "operationId": "op-1",
+    "rollbackState": "IDLE"
+  }
+}

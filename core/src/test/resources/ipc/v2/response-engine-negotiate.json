@@ -1,0 +1,52 @@
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "ipcSchemaVersion": 2,
+    "supportedIpcSchemaVersions": [
+      1,
+      2
+    ],
+    "capabilities": [
+      "diag.events.v1",
+      "policy.v1",
+      "auth.report.v1",
+      "routing.diagnostics.v1",
+      "routing.guidance.v1",
+      "fs.quick_paths.v1",
+      "fs.bookmarks.v1",
+      "session.reconnect.v1",
+      "rail.degraded.v1"
+    ],
+    "supportedMethods": [
+      "engine.negotiate",
+      "engine.get_snapshot",
+      "engine.refresh_nics",
+      "engine.shutdown",
+      "diag.get_events",
+      "diag.export_sanitized",
+      "auth.get_path_report",
+      "policy.get",
+      "policy.set",
+      "policy.apply_recommendation",
+      "policy.emergency_rollback",
+      "routing.get_diagnostics",
+      "fs.quick_paths.list",
+      "fs.bookmarks.put",
+      "fs.bookmarks.remove",
+      "session.set_reconnect_policy"
+    ],
+    "supportedEvents": [
+      "session.state_changed",
+      "rail.status",
+      "rail.degraded",
+      "diag.events_available",
+      "policy.changed",
+      "policy.rollback_completed",
+      "routing.diagnostics_updated",
+      "fs.quick_paths_changed",
+      "session.reconnect_changed"
+    ],
+    "engineRole": "pc"
+  }
+}

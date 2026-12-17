@@ -6,7 +6,10 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,6 +21,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import top.weixiansen574.hybridfilexfer.core.bean.Directory;
 import top.weixiansen574.hybridfilexfer.core.bean.RemoteFile;
@@ -26,8 +30,10 @@ import top.weixiansen574.hybridfilexfer.core.callback.ClientCallBack;
 import top.weixiansen574.hybridfilexfer.core.callback.ConnectServerCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.ServerHandshakeCallback;
 import top.weixiansen574.hybridfilexfer.core.protocol.RailType;
+import top.weixiansen574.nio.DataByteChannel;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -54,6 +60,79 @@ public class DirectoryAndControlLockTest {
         assertNotNull(virtualRoot);
         assertEquals("/", virtualRoot.path);
         assertNull(virtualRoot.parent());
+    }
+
+    @Test(timeout = 10000)
+    public void testLocalRpcKeepsChannelOwnershipAcrossLoopStartup() throws Exception {
+        assertLocalTurnSurvivesLoopStartup(false);
+    }
+
+    @Test(timeout = 10000)
+    public void testBoundedRpcKeepsChannelOwnershipAcrossLoopStartup() throws Exception {
+        assertLocalTurnSurvivesLoopStartup(true);
+    }
+
+    private void assertLocalTurnSurvivesLoopStartup(boolean bounded) throws Exception {
+        TestServer service = new TestServer();
+        CountDownLatch started = new CountDownLatch(1);
+        AtomicReference<Throwable> loopError = new AtomicReference<>();
+        Thread loop = new Thread(() -> service.runPausableControlLoop(new HFXService.ControlCommandHandler() {
+            @Override public boolean handleCommand(short command) {
+                throw new AssertionError("The control loop consumed a local RPC response");
+            }
+            @Override public void onLoopExit(Throwable error) { loopError.set(error); }
+        }, started::countDown), "test-control-loop-startup");
+        loop.setDaemon(true);
+        ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "test-control-startup-rpc");
+            thread.setDaemon(true);
+            return thread;
+        });
+        try (ServerSocketChannel listener = ServerSocketChannel.open()) {
+            listener.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+            try (SocketChannel local = SocketChannel.open(listener.getLocalAddress());
+                 SocketChannel remote = listener.accept()) {
+                service.ctChannel = new DataByteChannel(local);
+                DataByteChannel peer = new DataByteChannel(remote);
+                try {
+                    HFXService.ControlAction<Void> firstRpc = () -> {
+                        loop.start();
+                        try {
+                            assertTrue("Control loop must start", started.await(2, TimeUnit.SECONDS));
+                            peer.writeShort(123);
+                            // Let the loop reach either its pause or its channel ownership wait
+                            // before the local RPC consumes the readable response.
+                            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                            while (loop.getState() != Thread.State.WAITING && System.nanoTime() < deadline) {
+                                Thread.sleep(1L);
+                            }
+                            assertEquals("Control loop must yield to the RPC", Thread.State.WAITING, loop.getState());
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new java.io.IOException("Interrupted arranging loop startup", e);
+                        }
+                        assertEquals(123, service.ctChannel.readShort());
+                        return null;
+                    };
+                    if (bounded) {
+                        assertTrue(service.tryExecuteWithControlLock(firstRpc, 2500L));
+                    } else {
+                        service.executeWithControlLock(firstRpc);
+                    }
+                    Future<Boolean> nextRpc = executor.submit(() -> service.executeWithControlLock(() -> true));
+                    assertTrue("The next RPC must be able to pause the loop", nextRpc.get(2, TimeUnit.SECONDS));
+                    assertNull(loopError.get());
+                } finally {
+                    service.stopControlLoop();
+                    local.close();
+                    loop.join(2000L);
+                    assertFalse("Control loop must stop", loop.isAlive());
+                }
+            }
+        } finally {
+            executor.shutdownNow();
+            assertTrue("RPC worker must stop", executor.awaitTermination(2, TimeUnit.SECONDS));
+        }
     }
 
     @Test

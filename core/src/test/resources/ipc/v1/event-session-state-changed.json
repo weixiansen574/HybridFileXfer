@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "method": "session.state_changed",
+  "params": {
+    "prev": "CONNECTING",
+    "current": "CONNECTED",
+    "detail": "Connected to 192.168.50.20:5740"
+  }
+}

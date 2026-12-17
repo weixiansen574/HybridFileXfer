@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "method": "diag.events_available",
+  "params": {
+    "latestSequence": 101,
+    "droppedCount": 12
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": 27,
+  "result": {
+    "reconnectPolicy": {
+      "enabled": true,
+      "trustedPeersOnly": true,
+      "initialBackoffMs": 1000,
+      "maxBackoffMs": 16000,
+      "multiplier": 2.0,
+      "jitterRatio": 0.1,
+      "maxAttempts": 5
+    },
+    "reconnectStatus": {
+      "phase": "IDLE",
+      "attempt": 0
+    }
+  }
+}

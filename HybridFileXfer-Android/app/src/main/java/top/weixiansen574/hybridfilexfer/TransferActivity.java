@@ -42,7 +42,9 @@ import top.weixiansen574.hybridfilexfer.core.bean.RemoteFile;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcEvents;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcMethods;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcPayloads;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.SessionState;
 import top.weixiansen574.hybridfilexfer.engine.HfxEngineService;
 import top.weixiansen574.hybridfilexfer.listadapter.BookmarkAdapter;
@@ -192,13 +194,14 @@ public class TransferActivity extends AppCompatActivity implements ServiceConnec
         leftList.setLayoutAnimation(createListAnimation());
         leftList.setOnTouchListener(leftTouch);
 
-        // Right pane: PC remote filesystem (M3: always defaults to drive root "/" unless restored from rotation)
+        // Right pane: PC remote filesystem (use validated remote HOME_OVERRIDE / remoteHomeDir if available)
         LinearLayoutManager rightLm = new LinearLayoutManager(context);
         rightLm.setOrientation(RecyclerView.VERTICAL);
         rightList.setLayoutManager(rightLm);
         OnTouchListener rightTouch = new OnTouchListener(this, false);
+        String initialRemoteDir = resolveInitialRemoteDir(snap, savedRightDir);
         rightRVAdapter = new RemoteFileSelectAdapter(context, findViewById(R.id.loading_right),
-                rightList, rightLm, rightSelectToolbar, rightTouch, eng, snap.remoteFileSystem, savedRightDir);
+                rightList, rightLm, rightSelectToolbar, rightTouch, eng, snap.remoteFileSystem, initialRemoteDir);
         rightList.setAdapter(rightRVAdapter);
         findViewById(R.id.right).setOnTouchListener(rightTouch);
         rightList.setLayoutAnimation(createListAnimation());
@@ -420,10 +423,10 @@ public class TransferActivity extends AppCompatActivity implements ServiceConnec
                     .setPositiveButton(R.string.close, null);
             if (isLeftFocus) {
                 builder.setTitle(R.string.ben_di_wen_jian_jia_shu_qian);
-                recyclerView.setAdapter(new BookmarkAdapter(context, builder.show(), leftRVAdapter, false));
+                recyclerView.setAdapter(new BookmarkAdapter(context, builder.show(), leftRVAdapter, engine, false));
             } else {
                 builder.setTitle(R.string.dian_nao_wen_jian_jia_shu_qian);
-                recyclerView.setAdapter(new BookmarkAdapter(context, builder.show(), rightRVAdapter, true));
+                recyclerView.setAdapter(new BookmarkAdapter(context, builder.show(), rightRVAdapter, engine, true));
             }
             return true;
         } else if (id == R.id.add_bookmark) {
@@ -499,28 +502,48 @@ public class TransferActivity extends AppCompatActivity implements ServiceConnec
         return super.onOptionsItemSelected(item);
     }
 
+    private static String resolveInitialRemoteDir(IpcDtos.EngineSnapshot snap, String restoredDir) {
+        if (restoredDir != null && !restoredDir.trim().isEmpty()) {
+            return restoredDir;
+        }
+        if (snap != null && snap.quickPaths != null) {
+            for (IpcV2Dtos.QuickPath qp : snap.quickPaths) {
+                if (qp != null && "remote".equals(qp.side) && "HOME_OVERRIDE".equals(qp.kind)
+                        && Boolean.TRUE.equals(qp.available) && qp.path != null && !qp.path.trim().isEmpty()) {
+                    return qp.path;
+                }
+            }
+        }
+        if (snap != null && snap.remoteHomeDir != null && !snap.remoteHomeDir.trim().isEmpty()
+                && !"/".equals(snap.remoteHomeDir.trim())) {
+            return snap.remoteHomeDir;
+        }
+        return null;
+    }
+
     private void addBookmark(boolean isRemote, String path) {
-        boolean exists;
-        ConfigDB configDB = ConfigDB.getInstance(context);
-        if (isRemote) {
-            exists = configDB.checkRemoteBookmarkExists(path);
-            if (!exists) {
-                configDB.addRemoteBookmark(path);
-            }
-        } else {
-            exists = configDB.checkLocalBookmarkExists(path);
-            if (!exists) {
-                configDB.addLocalBookmark(path);
-            }
+        final IHfxEngine eng = this.engine;
+        if (eng == null || path == null || path.trim().isEmpty()) {
+            return;
         }
-        if (!exists) {
-            String message = isRemote
-                    ? getString(R.string.bookmark_added_remote)
-                    : getString(R.string.bookmark_added_local);
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
-        } else {
-            Toast.makeText(this, R.string.shu_qian_yi_cun_zai, Toast.LENGTH_LONG).show();
-        }
+        final IpcV2Dtos.BookmarksPutParams params = new IpcV2Dtos.BookmarksPutParams();
+        params.side = isRemote ? "remote" : "local";
+        params.path = path;
+        new Thread(() -> {
+            try {
+                EngineIpcHelper.unwrap(
+                        eng.executeCommand(IpcMethods.FS_BOOKMARKS_PUT, IpcJson.toJson(params)),
+                        IpcV2Dtos.BookmarksMutationResult.class);
+                runOnUiThread(() -> {
+                    String message = isRemote
+                            ? getString(R.string.bookmark_added_remote)
+                            : getString(R.string.bookmark_added_local);
+                    Toast.makeText(TransferActivity.this, message, Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(TransferActivity.this, e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        }).start();
     }
 
     @Override

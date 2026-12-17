@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "id": 22,
+  "result": {
+    "report": {
+      "networkEpoch": 3,
+      "sampledAtEpochMs": 1765900000500,
+      "scope": "RFC1918_ONLY",
+      "dnsClassification": "UNKNOWN",
+      "observationMode": "HEURISTIC_ONLY",
+      "directions": [
+        {
+          "direction": "PC_TO_ANDROID",
+          "sourceBindingStatus": "UNVERIFIED",
+          "observedPath": "UNKNOWN",
+          "confidence": "UNKNOWN"
+        }
+      ],
+      "confidence": "UNKNOWN",
+      "evidenceCodes": [
+        "NO_LIVE_PROBE_EXECUTED"
+      ],
+      "status": "UNKNOWN"
+    },
+    "guidanceCards": []
+  }
+}

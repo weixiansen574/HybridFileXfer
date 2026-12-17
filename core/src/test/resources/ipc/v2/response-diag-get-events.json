@@ -1,0 +1,27 @@
+{
+  "jsonrpc": "2.0",
+  "id": 14,
+  "result": {
+    "events": [
+      {
+        "sequence": 101,
+        "timestampEpochMs": 1765900000100,
+        "durationMicros": 420,
+        "severity": "WARN",
+        "component": "handshake",
+        "code": "RAIL_DEGRADED",
+        "message": "USB_ADB degraded; control session remains alive",
+        "sessionId": "sess-000011112222",
+        "railId": 0,
+        "networkEpoch": 3,
+        "attributes": {
+          "reasonCode": "ADB_DEVICE_UNAVAILABLE"
+        }
+      }
+    ],
+    "nextSequence": 101,
+    "oldestSequence": 1,
+    "droppedCount": 12,
+    "hasMore": false
+  }
+}

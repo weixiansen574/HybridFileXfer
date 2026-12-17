@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "session.connect",
+  "params": {
+    "mode": "direct",
+    "host": "192.168.50.20",
+    "port": 5740,
+    "homeDir": "/",
+    "adbLegacy": false,
+    "autoSubnetBind": true
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "jsonrpc": "2.0",
+  "id": 25,
+  "method": "fs.bookmarks.remove",
+  "params": {
+    "id": "fav-0123456789abcdef"
+  }
+}

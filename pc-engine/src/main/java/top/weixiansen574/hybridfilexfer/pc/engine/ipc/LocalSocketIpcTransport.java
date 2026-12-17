@@ -21,7 +21,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcFrameLimits;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
+import top.weixiansen574.hybridfilexfer.core.ipc.JsonRpcError;
+import top.weixiansen574.hybridfilexfer.core.ipc.JsonRpcResponse;
 import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
 
 /**
@@ -267,6 +270,7 @@ public class LocalSocketIpcTransport implements AutoCloseable {
     private void serveClient(SocketChannel client) {
         final Object writeLock = new Object();
         final AtomicBoolean clientOpen = new AtomicBoolean(true);
+        final AtomicBoolean subscribed = new AtomicBoolean(false);
 
         JsonRpcDispatcher.EventSink sink = ndjsonLine -> {
             if (!clientOpen.get() || closed.get()) {
@@ -279,16 +283,37 @@ public class LocalSocketIpcTransport implements AutoCloseable {
             }
         };
 
-        dispatcher.addSubscriber(sink);
+        // Security gate (UX-02): when token auth is enabled, NEVER subscribe a client to broadcast
+        // events until it completes at least one authenticated request.
+        if (!dispatcher.isTokenAuthEnabled()) {
+            subscribed.set(true);
+            dispatcher.addSubscriber(sink);
+        }
         try {
-            ChannelLineReader lineReader = new ChannelLineReader(client);
-            String line;
-            while (clientOpen.get() && !closed.get() && (line = lineReader.readLine()) != null) {
+            ChannelLineReader lineReader = new ChannelLineReader(client, IpcFrameLimits.MAX_FRAME_BYTES);
+            while (clientOpen.get() && !closed.get()) {
+                String line;
+                try {
+                    line = lineReader.readLine();
+                } catch (FrameTooLargeException tooLarge) {
+                    JsonRpcResponse err = JsonRpcResponse.error(null, new JsonRpcError(
+                            JsonRpcError.INVALID_REQUEST,
+                            "IPC JSON frame exceeds " + IpcFrameLimits.MAX_FRAME_BYTES + " byte limit",
+                            IpcFrameLimits.reasonData(IpcFrameLimits.REASON_FRAME_TOO_LARGE)));
+                    writeNdjsonLine(client, writeLock, IpcJson.toJson(err));
+                    continue;
+                }
+                if (line == null) {
+                    break;
+                }
                 String trimmed = line.trim();
                 if (trimmed.isEmpty()) {
                     continue;
                 }
                 JsonRpcDispatcher.DispatchResult result = dispatcher.dispatchLine(trimmed);
+                if (result.authenticated && subscribed.compareAndSet(false, true)) {
+                    dispatcher.addSubscriber(sink);
+                }
                 writeNdjsonLine(client, writeLock, result.toJsonLine());
                 if (result.shutdownRequested) {
                     Thread closer = new Thread(this::close, "hfx-ipc-shutdown");
@@ -300,7 +325,9 @@ public class LocalSocketIpcTransport implements AutoCloseable {
         } catch (IOException ignored) {
         } finally {
             clientOpen.set(false);
-            dispatcher.removeSubscriber(sink);
+            if (subscribed.get()) {
+                dispatcher.removeSubscriber(sink);
+            }
             activeClients.remove(client);
             try {
                 client.close();
@@ -328,26 +355,43 @@ public class LocalSocketIpcTransport implements AutoCloseable {
         }
     }
 
+    public static final class FrameTooLargeException extends IOException {
+        public FrameTooLargeException(String message) {
+            super(message);
+        }
+    }
+
     /**
      * Direct {@link SocketChannel} UTF-8 line reader that never locks {@code blockingLock()} against concurrent writes.
      */
     public static final class ChannelLineReader {
         private final SocketChannel channel;
+        private final int maxLineBytes;
         private final ByteBuffer readBuf = ByteBuffer.allocate(8192);
         private final ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(256);
         private boolean eof = false;
 
         public ChannelLineReader(SocketChannel channel) {
+            this(channel, IpcFrameLimits.MAX_FRAME_BYTES);
+        }
+
+        public ChannelLineReader(SocketChannel channel, int maxLineBytes) {
             this.channel = channel;
+            this.maxLineBytes = Math.max(1024, maxLineBytes);
             this.readBuf.flip();
         }
 
         public String readLine() throws IOException {
             lineBuf.reset();
+            boolean overflow = false;
+            int seenBytes = 0;
             while (true) {
                 while (readBuf.hasRemaining()) {
                     byte b = readBuf.get();
                     if (b == '\n') {
+                        if (overflow) {
+                            throw new FrameTooLargeException("NDJSON frame exceeded " + maxLineBytes + " bytes");
+                        }
                         byte[] raw = lineBuf.toByteArray();
                         int len = raw.length;
                         if (len > 0 && raw[len - 1] == '\r') {
@@ -355,9 +399,18 @@ public class LocalSocketIpcTransport implements AutoCloseable {
                         }
                         return new String(raw, 0, len, StandardCharsets.UTF_8);
                     }
-                    lineBuf.write(b);
+                    seenBytes++;
+                    if (seenBytes > maxLineBytes) {
+                        overflow = true;
+                        lineBuf.reset();
+                    } else if (!overflow) {
+                        lineBuf.write(b);
+                    }
                 }
                 if (eof) {
+                    if (overflow) {
+                        throw new FrameTooLargeException("NDJSON frame exceeded " + maxLineBytes + " bytes");
+                    }
                     if (lineBuf.size() > 0) {
                         return lineBuf.toString(StandardCharsets.UTF_8);
                     }
@@ -368,6 +421,9 @@ public class LocalSocketIpcTransport implements AutoCloseable {
                 if (n < 0) {
                     eof = true;
                     readBuf.flip();
+                    if (overflow) {
+                        throw new FrameTooLargeException("NDJSON frame exceeded " + maxLineBytes + " bytes");
+                    }
                     if (lineBuf.size() > 0) {
                         return lineBuf.toString(StandardCharsets.UTF_8);
                     }

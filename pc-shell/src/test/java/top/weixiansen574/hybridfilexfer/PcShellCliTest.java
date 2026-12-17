@@ -5,11 +5,23 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcMethods;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcPayloads;
+import top.weixiansen574.hybridfilexfer.core.ipc.JsonRpcResponse;
+import top.weixiansen574.hybridfilexfer.pc.engine.PcEngineRuntime;
 import top.weixiansen574.hybridfilexfer.pc.engine.adb.AdbManager;
+import top.weixiansen574.hybridfilexfer.pc.engine.ipc.JsonRpcDispatcher;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -89,18 +101,49 @@ public class PcShellCliTest {
     }
 
     @Test
-    public void testResolveEffectiveHomeDirCreatesMissingAndFallsBackOnFile() throws Exception {
-        assertEquals("/", Main.resolveEffectiveHomeDir("/"));
-        assertEquals("/", Main.resolveEffectiveHomeDir(""));
-
-        File missingDir = new File(tempFolder.getRoot(), "auto_created_bench_dir");
+    public void testShellDelegatesHomeDirResolutionAndCommandsStrictlyThroughJsonRpcDispatcher() throws Exception {
+        File missingDir = new File(tempFolder.getRoot(), "engine_owned_dir");
         assertFalse(missingDir.exists());
-        String resolved = Main.resolveEffectiveHomeDir(missingDir.getAbsolutePath());
-        assertTrue(missingDir.isDirectory());
-        assertEquals(missingDir.getAbsolutePath(), resolved);
 
-        File regularFile = tempFolder.newFile("not_a_dir.txt");
-        assertEquals("/", Main.resolveEffectiveHomeDir(regularFile.getAbsolutePath()));
+        CliOptions opts = CliOptions.parse(new String[]{"-c", "127.0.0.1", "-d", missingDir.getAbsolutePath()});
+        IpcPayloads.SessionConnectParams params = Main.buildDirectConnectParams(opts);
+        assertEquals(missingDir.getAbsolutePath(), params.homeDir);
+        assertFalse("pc-shell MUST NOT create directories directly; engine owns filesystem resolution",
+                missingDir.exists());
+
+        PcEngineRuntime.EngineConfig cfg = new PcEngineRuntime.EngineConfig();
+        cfg.enableMdns = false;
+        cfg.trustedPeersPath = tempFolder.newFolder("cli_tp").toPath().resolve("trusted_peers.json");
+        try (PcEngineRuntime runtime = new PcEngineRuntime(cfg)) {
+            JsonRpcDispatcher dispatcher = new JsonRpcDispatcher(runtime, null);
+            JsonRpcResponse snapResp = Main.dispatchIpc(dispatcher, IpcMethods.ENGINE_GET_SNAPSHOT, null);
+            assertTrue(snapResp.isSuccess());
+            IpcDtos.EngineSnapshot snap = IpcJson.fromJson(snapResp.result, IpcDtos.EngineSnapshot.class);
+            assertNotNull(snap);
+            assertEquals("pc", snap.engineRole);
+            assertEquals(Integer.valueOf(2), snap.ipcSchemaVersion);
+
+            // Engine still resolves & creates missing target directory cleanly
+            String resolved = runtime.resolveEffectiveHomeDir(missingDir.getAbsolutePath());
+            assertTrue(missingDir.isDirectory());
+            assertEquals(missingDir.getAbsolutePath(), resolved);
+
+            File regularFile = tempFolder.newFile("not_a_dir.txt");
+            assertEquals("/", runtime.resolveEffectiveHomeDir(regularFile.getAbsolutePath()));
+        }
+    }
+
+    @Test
+    public void testPcShellMainHasZeroDirectRuntimeBusinessOrFilesystemBypass() throws Exception {
+        Path mainSrc = Paths.get("src", "main", "java",
+                "top", "weixiansen574", "hybridfilexfer", "Main.java");
+        assertTrue("Expected pc-shell Main.java at " + mainSrc.toAbsolutePath(), Files.isRegularFile(mainSrc));
+        String source = Files.readString(mainSrc, StandardCharsets.UTF_8);
+        assertFalse("pc-shell must not call runtime.connect directly", source.contains("runtime.connect("));
+        assertFalse("pc-shell must not call runtime.getSnapshot directly", source.contains("runtime.getSnapshot("));
+        assertFalse("pc-shell must not call runtime.startQrPairing directly", source.contains("runtime.startQrPairing("));
+        assertFalse("pc-shell must not create directories directly", source.contains(".mkdirs("));
+        assertTrue("pc-shell must route commands through JsonRpcDispatcher", source.contains("JsonRpcDispatcher"));
     }
 
     @Test

@@ -64,4 +64,21 @@ public class TransferConnection {
     public void close() throws IOException {
         channel.close();
     }
+
+    /**
+     * Best-effort abortive close using {@code SO_LINGER(true, 0)} so a half-open or
+     * send-buffer-stalled data rail tears down immediately without blocking shutdown.
+     */
+    public void closeAbortively() {
+        try {
+            if (channel.getOrigin() instanceof java.nio.channels.SocketChannel) {
+                ((java.nio.channels.SocketChannel) channel.getOrigin()).socket().setSoLinger(true, 0);
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            channel.close();
+        } catch (IOException ignored) {
+        }
+    }
 }

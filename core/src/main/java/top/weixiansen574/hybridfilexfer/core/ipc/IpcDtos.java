@@ -5,6 +5,9 @@ import java.util.List;
 
 /**
  * Shared IPC state & domain DTOs for both PC and Android engines.
+ *
+ * <p>All v1 fields, types, and default values are strictly preserved; v2 additions are optional
+ * (nullable) so frozen v1 clients deserialize v2 payloads seamlessly.</p>
  */
 public final class IpcDtos {
     private IpcDtos() {
@@ -52,6 +55,10 @@ public final class IpcDtos {
         public String udcSpeed;
         public String lastError;
 
+        // Optional v2 additions
+        public String udcPhysicalSpeed;
+        public String degradedReason;
+
         public RailStatusInfo() {
         }
     }
@@ -71,6 +78,7 @@ public final class IpcDtos {
     }
 
     public static class EngineSnapshot {
+        // ---- v1 baseline fields (preserved) ----
         public String engineRole; // "pc" or "android"
         public int protocolVersion;
         public String engineVersion;
@@ -86,6 +94,26 @@ public final class IpcDtos {
         public List<PeerInfo> discoveredPeers = new ArrayList<>();
         public String remoteHomeDir;
         public int remoteFileSystem;
+
+        // ---- v2 optional additive fields ----
+        public Integer ipcSchemaVersion;
+        public List<String> capabilities;
+        public Long snapshotRevision;
+        public String sessionId;
+        public Long networkEpoch;
+        public List<IpcV2Dtos.QuickPath> quickPaths;
+        public IpcV2Dtos.ReconnectPolicy reconnectPolicy;
+        public IpcV2Dtos.ReconnectStatus reconnectStatus;
+        public IpcV2Dtos.RecoveryActionHint recoveryActionHint;
+        public Integer primaryRailId;
+        public String udcPhysicalSpeed;
+        public String degradedReason;
+        public String railEditLockedReason;
+        public IpcV2Dtos.AuthPathReport authPathReport;
+        public IpcV2Dtos.EffectivePolicyReport effectivePolicyReport;
+        public List<IpcV2Dtos.AdvisorRecommendation> advisorRecommendations;
+        public IpcV2Dtos.RoutingDiagnosticReport routingDiagnosticReport;
+        public List<IpcV2Dtos.ProxyBypassGuidanceCard> proxyBypassGuidanceCards;
 
         public EngineSnapshot() {
         }

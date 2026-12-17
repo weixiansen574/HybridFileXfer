@@ -1,0 +1,34 @@
+{
+  "jsonrpc": "2.0",
+  "id": 16,
+  "result": {
+    "requestedTier": "T1",
+    "effectiveTier": "T1",
+    "derivedTier": "T1",
+    "providerId": "shizuku-adb-shell",
+    "status": "READY",
+    "capabilities": [
+      "APP_STORAGE_IO",
+      "ANDROID_DATA_OBB_IO"
+    ],
+    "unlockedCapabilities": [
+      "APP_STORAGE_IO",
+      "ANDROID_DATA_OBB_IO"
+    ],
+    "channels": [
+      {
+        "channelId": "shizuku",
+        "transport": "BINDER",
+        "available": true,
+        "observedUid": 2000,
+        "status": "READY",
+        "elapsedMs": 14,
+        "capabilities": [
+          "ANDROID_DATA_OBB_IO"
+        ]
+      }
+    ],
+    "elapsedMs": 14,
+    "requiresUserAction": false
+  }
+}

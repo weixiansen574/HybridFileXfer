@@ -167,6 +167,8 @@ public class IpcContractAndArchitectureTest {
                     content.contains("Ljava/awt/"));
             assertFalse(":core must NOT use System.out / PrintStream: " + cf.getName(),
                     content.contains("Ljava/io/PrintStream;"));
+            assertFalse(":core must NOT reference java.time.* (Android API 24 compatibility): " + cf.getName(),
+                    content.contains("Ljava/time/"));
         }
     }
 

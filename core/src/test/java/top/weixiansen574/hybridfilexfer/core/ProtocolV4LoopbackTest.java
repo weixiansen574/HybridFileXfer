@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SocketChannel;
@@ -38,6 +39,7 @@ import top.weixiansen574.hybridfilexfer.core.callback.ClientCallBack;
 import top.weixiansen574.hybridfilexfer.core.callback.ConnectServerCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.ServerHandshakeCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.TransferFileCallback;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.protocol.Base64Url;
 import top.weixiansen574.hybridfilexfer.core.protocol.DataChannelHandshake;
 import top.weixiansen574.hybridfilexfer.core.protocol.HmacAuth;
@@ -412,13 +414,15 @@ public class ProtocolV4LoopbackTest {
             assertTrue("Server must start", serverListening.await(5, TimeUnit.SECONDS));
             int port = server.getBoundPort();
 
-            // Attempt 1: client fails ADB rail preparation -> aborts cleanly while flagging non-ADB alternatives
+            // Attempt 1 (legacy v400 peer without CAP_DECOUPLED_DATA_RAILS):
+            // client fails ADB rail preparation -> aborts cleanly while flagging non-ADB alternatives
             TestClient attempt1 = new TestClient("127.0.0.1", port, tempFolder.getRoot().getAbsolutePath()) {
                 @Override
                 protected AdbRailPrepareResult prepareAdbRailBeforeDataConnect(List<ServerNetInterface> rails) {
                     return AdbRailPrepareResult.failed("No online ADB device", true);
                 }
             };
+            attempt1.setClientCapabilities(ProtocolConstants.ALL_V4_CAPS);
             assertFalse("Attempt 1 should abort when ADB prep fails",
                     attempt1.connect(new RecordingConnectCallback()));
             assertTrue("Must flag ADB failure with non-ADB alternatives",
@@ -479,6 +483,221 @@ public class ProtocolV4LoopbackTest {
             adbOnlyFuture.get(5, TimeUnit.SECONDS);
         } finally {
             exec.shutdownNow();
+        }
+    }
+
+    @Test(timeout = 20000)
+    public void testV45ZeroDataRailsKeepControlAndQuickPathsAliveWithoutBuffers() throws Exception {
+        int closedPort;
+        try (ServerSocket reservation = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closedPort = reservation.getLocalPort();
+        }
+        final int unavailablePort = closedPort;
+        try (V45Session session = new V45Session(ProtocolConstants.ALL_V4_5_CAPS)) {
+            TestClient client = new TestClient("127.0.0.1", session.server.getBoundPort(),
+                    session.clientRoot.getAbsolutePath()) {
+                @Override protected int resolveDataChannelPort(ServerNetInterface rail) {
+                    return unavailablePort;
+                }
+            };
+            session.connect(client);
+            assertTrue(client.isControlSessionAlive() && session.server.isControlSessionAlive());
+            assertTrue(client.isSessionActive() && session.server.isSessionActive());
+            assertFalse(client.hasActiveDataRails());
+            assertFalse(session.server.hasActiveDataRails());
+            assertEquals(0, client.getAllocatedBufferCount());
+            assertEquals(0, session.server.getAllocatedBufferCount());
+            assertTrue(client.listRemoteFiles(session.serverRoot.getAbsolutePath()).isEmpty());
+            assertTrue(client.isPeerQuickPathsNegotiated());
+            List<IpcV2Dtos.QuickPath> paths = client.fetchPeerQuickPaths();
+            assertEquals(1, paths.size());
+            assertEquals("server-home", paths.get(0).id);
+            assertEquals(session.serverRoot.getAbsolutePath(), paths.get(0).path);
+            try {
+                client.sendFilesToRemote(Collections.singletonList(new RemoteFile(session.clientRoot)),
+                        session.clientDir(), session.serverDir(), new RecordingTransferCallback());
+                org.junit.Assert.fail("Transfer without data rails must fail");
+            } catch (IOException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("NO_ACTIVE_DATA_RAILS"));
+            }
+            assertTrue(client.isControlSessionAlive() && session.server.isControlSessionAlive());
+            for (int i = 0; i < 20; i++) {
+                assertEquals(1, client.fetchPeerQuickPaths().size());
+                assertTrue(client.listRemoteFiles(session.serverRoot.getAbsolutePath()).isEmpty());
+                assertTrue(session.server.listClientFiles(session.clientRoot.getAbsolutePath()).isEmpty());
+            }
+            assertTrue(client.isSessionActive() && session.server.isSessionActive());
+            assertEquals(0, client.getAllocatedBufferCount());
+            assertEquals(0, session.server.getAllocatedBufferCount());
+        }
+    }
+
+    @Test(timeout = 20000)
+    public void testV45ActiveRailsAllocateBuffersOnlyOnFirstBidirectionalTransfer() throws Exception {
+        try (V45Session session = new V45Session(ProtocolConstants.ALL_V4_5_CAPS)) {
+            session.connect(new TestClient("127.0.0.1", session.server.getBoundPort(),
+                    session.clientRoot.getAbsolutePath()));
+            assertTrue(session.client.hasActiveDataRails() && session.server.hasActiveDataRails());
+            assertEquals(0, session.client.getAllocatedBufferCount());
+            assertEquals(0, session.server.getAllocatedBufferCount());
+            session.verifyBidirectionalTransfer();
+            assertTrue(session.client.getAllocatedBufferCount() > 0);
+            assertTrue(session.server.getAllocatedBufferCount() > 0);
+        }
+    }
+
+    @Test(timeout = 20000)
+    public void testV45AdbDegradesWithoutRetryAndWifiTransfersBothWays() throws Exception {
+        try (V45Session session = new V45Session(ProtocolConstants.ALL_V4_5_CAPS)) {
+            AtomicInteger preparations = new AtomicInteger();
+            TestClient client = new TestClient("127.0.0.1", session.server.getBoundPort(),
+                    session.clientRoot.getAbsolutePath()) {
+                @Override protected AdbRailPrepareResult prepareAdbRailBeforeDataConnect(
+                        List<ServerNetInterface> rails) {
+                    preparations.incrementAndGet();
+                    return AdbRailPrepareResult.failed("No online ADB device", true);
+                }
+            };
+            session.connect(client);
+            assertEquals(1, preparations.get());
+            assertEquals(1, session.controlAttempts.get());
+            assertEquals(1, session.handshakes.get());
+            assertEquals(0, session.acceptFailures.get());
+            assertEquals(Collections.singletonList("USB_ADB:ADB_DEVICE_UNAVAILABLE"), session.clientDegraded);
+            assertEquals(session.clientDegraded, session.serverDegraded);
+            assertEquals(Collections.singletonList("wlan0"), session.server.getDistinctRailNames());
+            session.verifyBidirectionalTransfer();
+        }
+    }
+
+    @Test(timeout = 20000)
+    public void testV45ClientConnectsAndTransfersWithLegacyV4Server() throws Exception {
+        try (V45Session session = new V45Session(ProtocolConstants.ALL_V4_CAPS)) {
+            session.connect(new TestClient("127.0.0.1", session.server.getBoundPort(),
+                    session.clientRoot.getAbsolutePath()));
+            assertEquals(ProtocolConstants.ALL_V4_CAPS, session.client.getNegotiatedCapabilities());
+            assertEquals(0, session.acceptFailures.get());
+            session.verifyBidirectionalTransfer();
+        }
+    }
+
+    private final class V45Session implements AutoCloseable {
+        final TestServer server = new TestServer();
+        final File clientRoot = tempFolder.newFolder();
+        final File serverRoot = tempFolder.newFolder();
+        final AtomicInteger acceptFailures = new AtomicInteger();
+        final AtomicInteger handshakes = new AtomicInteger();
+        final AtomicInteger controlAttempts = new AtomicInteger();
+        final List<String> serverDegraded = new ArrayList<>();
+        final List<String> clientDegraded = new ArrayList<>();
+        final CountDownLatch listening = new CountDownLatch(1);
+        final CountDownLatch connected = new CountDownLatch(1);
+        final CountDownLatch serverLoopStarted = new CountDownLatch(1);
+        final CountDownLatch clientLoopStarted = new CountDownLatch(1);
+        final ExecutorService executor = Executors.newCachedThreadPool(r -> {
+            Thread thread = new Thread(r, "test-v45-session");
+            thread.setDaemon(true);
+            return thread;
+        });
+        final Future<?> serverTask;
+        TestClient client;
+        Future<?> clientTask;
+
+        V45Session(int capabilities) throws Exception {
+            server.setServerCapabilities(capabilities);
+            server.setPreferredBlockSize(64 * 1024);
+            IpcV2Dtos.QuickPath home = new IpcV2Dtos.QuickPath();
+            home.id = "server-home";
+            home.path = serverRoot.getAbsolutePath();
+            server.setLocalQuickPathsProvider(() -> Collections.singletonList(home));
+            InetAddress loopback = InetAddress.getByName("127.0.0.1");
+            serverTask = executor.submit(() -> {
+                server.startServer(0, Arrays.asList(
+                        new ServerNetInterface("wlan0", loopback, null, RailType.WIFI, 1),
+                        new ServerNetInterface("USB_ADB", loopback, null, RailType.ADB, 1)),
+                        16, 16, new ServerHandshakeCallback() {
+                            @Override public void onBindFailed(int port) {}
+                            @Override public void onServerStarted() { listening.countDown(); }
+                            @Override public void onRailAccepted(String name, int id, int index, int count) {}
+                            @Override public void onAcceptFailed(String name) { acceptFailures.incrementAndGet(); }
+                            @Override public void onRemoteOOM() {}
+                            @Override public void onLocalOOM(int created, int count) {}
+                            @Override public void onRailDegraded(int id, String name, RailType type,
+                                                                 String reason, String detail) {
+                                serverDegraded.add(name + ":" + reason);
+                            }
+                            @Override public void onConnectSuccess() {
+                                handshakes.incrementAndGet();
+                                connected.countDown();
+                            }
+                        });
+                server.startControlLoop(new RecordingClientCallback(), serverLoopStarted::countDown);
+                return null;
+            });
+            assertTrue("Server must listen", listening.await(5, TimeUnit.SECONDS));
+        }
+
+        void connect(TestClient candidate) throws Exception {
+            client = candidate;
+            client.setClientCapabilities(ProtocolConstants.ALL_V4_5_CAPS);
+            assertTrue(client.connect(new RecordingConnectCallback() {
+                @Override public void onConnectingControlChannel(String address, int port) {
+                    controlAttempts.incrementAndGet();
+                }
+                @Override public void onRailDegraded(int id, String name, RailType type,
+                                                     String reason, String detail) {
+                    clientDegraded.add(name + ":" + reason);
+                }
+            }));
+            assertTrue("Server must connect", connected.await(5, TimeUnit.SECONDS));
+            clientTask = executor.submit(() -> {
+                client.start(new RecordingClientCallback(), clientLoopStarted::countDown);
+                return null;
+            });
+            assertTrue("Server control loop must start", serverLoopStarted.await(5, TimeUnit.SECONDS));
+            assertTrue("Client control loop must start", clientLoopStarted.await(5, TimeUnit.SECONDS));
+        }
+
+        Directory clientDir() {
+            return new Directory(clientRoot.getAbsolutePath(), Directory.getCurrentFileSystem());
+        }
+
+        Directory serverDir() {
+            return new Directory(serverRoot.getAbsolutePath(), Directory.getCurrentFileSystem());
+        }
+
+        void verifyBidirectionalTransfer() throws Exception {
+            File upload = new File(clientRoot, "upload.bin");
+            File download = new File(serverRoot, "download.bin");
+            writeRandomFile(upload, 512 * 1024 + 17, 1234L);
+            writeRandomFile(download, 384 * 1024 + 31, 5678L);
+            AtomicInteger completed = new AtomicInteger();
+            RecordingTransferCallback callback = new RecordingTransferCallback() {
+                @Override public void onComplete(boolean uploadDirection, long traffic, long time) {
+                    completed.incrementAndGet();
+                }
+            };
+            assertTrue(client.sendFilesToRemote(Collections.singletonList(new RemoteFile(upload)),
+                    clientDir(), serverDir(), callback));
+            assertTrue(client.sendFilesToShelf(Collections.singletonList(new RemoteFile(download)),
+                    clientDir(), serverDir(), callback));
+            assertEquals(2, completed.get());
+            assertFileSha256Equals(upload, new File(serverRoot, upload.getName()));
+            assertFileSha256Equals(download, new File(clientRoot, download.getName()));
+        }
+
+        @Override public void close() throws Exception {
+            try {
+                if (client != null) client.disconnectGracefully();
+                server.disconnect();
+                server.close();
+                if (clientTask != null) clientTask.get(3, TimeUnit.SECONDS);
+                serverTask.get(3, TimeUnit.SECONDS);
+            } finally {
+                server.close();
+                executor.shutdownNow();
+                assertTrue("Session workers must stop", executor.awaitTermination(3, TimeUnit.SECONDS));
+            }
         }
     }
 

@@ -1,0 +1,45 @@
+{
+  "jsonrpc": "2.0",
+  "id": 23,
+  "result": {
+    "quickPaths": [
+      {
+        "id": "local:home_override",
+        "kind": "HOME_OVERRIDE",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "quick_path.home_override",
+        "path": "D:\\Transfer",
+        "available": true
+      },
+      {
+        "id": "local:desktop",
+        "kind": "DESKTOP",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "quick_path.desktop",
+        "path": "C:\\Users\\Fixture\\Desktop",
+        "available": true
+      },
+      {
+        "id": "local:downloads",
+        "kind": "DOWNLOADS",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "quick_path.downloads",
+        "path": "C:\\Users\\Fixture\\Downloads",
+        "available": true
+      },
+      {
+        "id": "fav-0123456789abcdef",
+        "kind": "FAVORITE",
+        "side": "local",
+        "ownerDeviceId": "pc-fixture-01",
+        "labelKey": "Projects",
+        "path": "D:\\Projects",
+        "available": true
+      }
+    ],
+    "snapshotRevision": 12
+  }
+}

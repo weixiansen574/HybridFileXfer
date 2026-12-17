@@ -10,6 +10,8 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -52,6 +54,7 @@ import top.weixiansen574.hybridfilexfer.core.bean.RemoteFile;
 import top.weixiansen574.hybridfilexfer.core.bean.ServerNetInterface;
 import top.weixiansen574.hybridfilexfer.core.callback.ServerHandshakeCallback;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcFrameLimits;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcEvents;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcMethods;
@@ -388,10 +391,23 @@ public class PcEngineIpcE2ETest {
                 assertFalse(wrongTokenResp.isSuccess());
                 assertEquals(JsonRpcError.UNAUTHORIZED, wrongTokenResp.error.code);
 
-                // 2) Full workflow with valid token
+                // An unauthenticated subscriber receives no broadcasts, even while another client
+                // performs an event-producing operation.
+                JsonRpcResponse unauthenticatedObserver = observer.call(
+                        IpcMethods.ENGINE_GET_SNAPSHOT, null, null);
+                assertEquals(JsonRpcError.UNAUTHORIZED, unauthenticatedObserver.error.code);
+                JsonRpcResponse refreshResponse = controller.call(IpcMethods.ENGINE_REFRESH_NICS, null, token);
+                assertTrue(refreshResponse.isSuccess());
+                Thread.sleep(150L);
+                assertTrue("Unauthenticated observer must receive zero notifications",
+                        observer.getNotificationsByName(IpcEvents.SESSION_STATE_CHANGED).isEmpty());
+
+                // Authentication subscribes the observer; subsequent events reach both clients.
+                JsonRpcResponse observerAuth = observer.call(IpcMethods.ENGINE_GET_SNAPSHOT, null, token);
+                assertTrue(observerAuth.isSuccess());
                 runFullHeadlessWorkflow(controller, token, srv, pcRoot, serverRoot, pcDownloadDir, uploadFile);
 
-                // 3) Verify multi-subscriber event broadcast reached observer client as well
+                // Verify multi-subscriber event broadcast reached the authenticated observer.
                 JsonRpcNotification obsCompleted = observer.awaitNotification(IpcEvents.TRANSFER_COMPLETED, 5);
                 assertNotNull("Second subscriber must receive broadcast transfer.completed event", obsCompleted);
                 assertFalse("Second subscriber must receive session.state_changed events",
@@ -401,6 +417,55 @@ public class PcEngineIpcE2ETest {
             transport.awaitTermination();
             assertFalse("engine.ipc.json must be cleaned up on shutdown", Files.exists(ipcInfoPath));
         }
+    }
+
+    @Test
+    public void testStdioRejectsOversizedFrameAndContinuesWithValidRequest() throws Exception {
+        String oversized = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"engine.get_snapshot\",\"params\":{\"pad\":\""
+                + repeat('x', IpcFrameLimits.MAX_FRAME_BYTES) + "\"}}\n";
+        String valid = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"engine.get_snapshot\",\"params\":{}}\n";
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (PcEngineRuntime runtime = new PcEngineRuntime()) {
+            StdioIpcTransport transport = new StdioIpcTransport(new JsonRpcDispatcher(runtime, null),
+                    new ByteArrayInputStream((oversized + valid).getBytes(StandardCharsets.UTF_8)), output);
+            transport.runBlocking();
+        }
+        String[] lines = output.toString(StandardCharsets.UTF_8).split("\n");
+        assertEquals(2, lines.length);
+        JsonRpcResponse tooLarge = IpcJson.fromJson(lines[0], JsonRpcResponse.class);
+        assertEquals(JsonRpcError.INVALID_REQUEST, tooLarge.error.code);
+        assertEquals("IPC_FRAME_TOO_LARGE", tooLarge.error.data.getAsJsonObject().get("reasonCode").getAsString());
+        assertTrue(IpcJson.fromJson(lines[1], JsonRpcResponse.class).isSuccess());
+    }
+
+    @Test
+    public void testLocalSocketRejectsOversizedFrameAndContinuesWithValidRequest() throws Exception {
+        Path info = tempFolder.newFolder("oversize_tcp").toPath().resolve("engine.ipc.json");
+        try (PcEngineRuntime runtime = new PcEngineRuntime()) {
+            LocalSocketIpcTransport transport = new LocalSocketIpcTransport(
+                    new JsonRpcDispatcher(runtime, null), "tcp://127.0.0.1:0", null, info);
+            transport.start();
+            try (SocketChannel channel = SocketChannel.open(new InetSocketAddress("127.0.0.1", transport.getBoundTcpPort()))) {
+                String oversized = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"engine.get_snapshot\",\"params\":{\"pad\":\""
+                        + repeat('x', IpcFrameLimits.MAX_FRAME_BYTES) + "\"}}";
+                LocalSocketIpcTransport.writeNdjsonLine(channel, new Object(), oversized);
+                BufferedReader reader = new BufferedReader(new InputStreamReader(Channels.newInputStream(channel), StandardCharsets.UTF_8));
+                JsonRpcResponse tooLarge = IpcJson.fromJson(reader.readLine(), JsonRpcResponse.class);
+                assertEquals(JsonRpcError.INVALID_REQUEST, tooLarge.error.code);
+                assertEquals("IPC_FRAME_TOO_LARGE", tooLarge.error.data.getAsJsonObject().get("reasonCode").getAsString());
+                LocalSocketIpcTransport.writeNdjsonLine(channel, new Object(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"engine.get_snapshot\",\"params\":{}}");
+                assertTrue(IpcJson.fromJson(reader.readLine(), JsonRpcResponse.class).isSuccess());
+            } finally {
+                transport.close();
+                transport.awaitTermination();
+            }
+        }
+    }
+
+    private static String repeat(char value, int count) {
+        char[] chars = new char[count];
+        java.util.Arrays.fill(chars, value);
+        return new String(chars);
     }
 
     @Test

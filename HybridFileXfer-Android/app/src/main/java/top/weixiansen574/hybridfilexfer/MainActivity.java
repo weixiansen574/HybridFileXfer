@@ -1,11 +1,9 @@
 package top.weixiansen574.hybridfilexfer;
 
 import android.Manifest;
-import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
@@ -16,7 +14,6 @@ import android.os.Environment;
 import android.os.IBinder;
 import android.os.RemoteException;
 import android.provider.Settings;
-import android.text.TextUtils;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
@@ -49,7 +46,7 @@ import top.weixiansen574.hybridfilexfer.listadapter.NetCardsAdapter;
 /**
  * Thin display-layer shell binding to headless {@link HfxEngineService} via {@link IHfxEngine}.
  *
- * <p>Holds zero {@code HFXServer} or {@code IIOService} references; destroying or rotating this
+ * <p>Holds zero legacy engine server or service references; destroying or rotating this
  * Activity only unbinds the UI observer and never tears down an active background connection or transfer.</p>
  */
 public class MainActivity extends AppCompatActivity implements View.OnClickListener, ServiceConnection {
@@ -301,21 +298,8 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
         if (selectedRails == null) {
             return;
         }
-        if (selectedRails.isEmpty()) {
-            Toast.makeText(context, R.string.mei_you_wang_ka_xuan_ze, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        long availableMemoryMB = getAvailableMemoryMB();
-        if (config.getLocalBufferCount() > availableMemoryMB) {
-            Toast.makeText(context, R.string.shou_ji_ke_yong_nei_cun_bu_zu, Toast.LENGTH_SHORT).show();
-            return;
-        }
 
-        int ioMode = spinnerMode.getSelectedItemPosition();
-        if (ioMode != 0 && checkShizukuOrReq(ioMode)) {
-            return;
-        }
-
+        final int ioMode = spinnerMode.getSelectedItemPosition();
         final IpcPayloads.ServerStartParams params = new IpcPayloads.ServerStartParams();
         params.port = config.getServerPort();
         params.ioMode = ioMode;
@@ -333,11 +317,36 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
                 EngineIpcHelper.unwrap(eng.startServer(IpcJson.toJson(params)), IpcPayloads.OkResult.class);
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    Toast.makeText(context, e.getMessage(), Toast.LENGTH_SHORT).show();
+                    handleStartServerError(e, ioMode);
                     applySessionStateUi(SessionState.IDLE);
                 });
             }
         }).start();
+    }
+
+    private void handleStartServerError(Exception e, int ioMode) {
+        String reasonCode = (e instanceof EngineIpcHelper.EngineRpcException)
+                ? ((EngineIpcHelper.EngineRpcException) e).reasonCode : null;
+        if ("NO_RAILS_SELECTED".equals(reasonCode)) {
+            Toast.makeText(context, R.string.mei_you_wang_ka_xuan_ze, Toast.LENGTH_SHORT).show();
+        } else if ("INSUFFICIENT_MEMORY".equals(reasonCode)) {
+            Toast.makeText(context, R.string.shou_ji_ke_yong_nei_cun_bu_zu, Toast.LENGTH_SHORT).show();
+        } else if ("SHIZUKU_NOT_RUNNING".equals(reasonCode)) {
+            showInstallShizukuDialog(context);
+        } else if ("SHIZUKU_PERMISSION_REQUIRED".equals(reasonCode)) {
+            Toast.makeText(context, R.string.wei_shou_quan_sui_ti_shi, Toast.LENGTH_SHORT).show();
+            Shizuku.requestPermission(1);
+        } else if ("INSUFFICIENT_TIER".equals(reasonCode)) {
+            new AlertDialog.Builder(context)
+                    .setTitle(R.string.shizuku_startup_method_are_inconsistent_title)
+                    .setMessage(ioMode == 1
+                            ? R.string.shizuku_startup_method_are_inconsistent_message_root
+                            : R.string.shizuku_startup_method_are_inconsistent_message_adb)
+                    .setPositiveButton(R.string.ok, null)
+                    .show();
+        } else {
+            Toast.makeText(context, e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void stopOrDisconnectServer() {
@@ -425,7 +434,6 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
             EditText editRemoteCount = view.findViewById(R.id.edit_remote_buffer_count);
             editLocalCount.setText(String.valueOf(config.getLocalBufferCount()));
             editRemoteCount.setText(String.valueOf(config.getRemoteBufferCount()));
-            editLocalCount.setHint(getString(R.string.dang_qian_zui_gao_ke_she_zhi, getAvailableMemoryMB()));
 
             AlertDialog dialog = new AlertDialog.Builder(context)
                     .setTitle(R.string.she_zhi_huan_chong_qu_kuai_shu)
@@ -468,80 +476,8 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
                 });
             });
             dialog.show();
-        } else if (itemId == R.id.client) {
-            startClient();
         }
         return super.onOptionsItemSelected(item);
-    }
-
-    private void startClient() {
-        if (checkPermissionOrRequest()) {
-            return;
-        }
-        View view = View.inflate(context, R.layout.dialog_connect_server, null);
-        EditText editIp = view.findViewById(R.id.edit_server_controller_ip);
-        editIp.setText(config.getConnectServerControllerIp());
-        EditText editMainDir = view.findViewById(R.id.edit_home_dir);
-        editMainDir.setText(Environment.getExternalStorageDirectory().getAbsolutePath());
-        Spinner spinner = view.findViewById(R.id.spinner_mode);
-        spinner.setSelection(config.getClientIOMode());
-        AlertDialog dialog = new AlertDialog.Builder(context)
-                .setView(view)
-                .setTitle(R.string.connect_to_server)
-                .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.ok, null)
-                .show();
-
-        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v -> {
-            String ip = editIp.getText().toString();
-            if (TextUtils.isEmpty(ip)) {
-                editIp.setError(getString(R.string.please_enter_the_server_ip));
-                return;
-            }
-            if (TextUtils.isEmpty(editMainDir.getText())) {
-                editMainDir.setError(getString(R.string.please_enter_the_home_dir));
-                return;
-            }
-            int mode = spinner.getSelectedItemPosition();
-            if (mode != 0 && checkShizukuOrReq(mode)) {
-                return;
-            }
-            config.setConnectServerControllerIp(ip);
-            config.setClientIOMode(mode);
-            Intent intent = new Intent(context, ClientActivity.class);
-            intent.putExtra("io_mode", mode);
-            intent.putExtra("controller_ip", ip);
-            intent.putExtra("home_dir", editMainDir.getText().toString());
-            startActivity(intent);
-            dialog.dismiss();
-        });
-    }
-
-    public boolean checkShizukuOrReq(int mode) {
-        if (!Shizuku.pingBinder()) {
-            showInstallShizukuDialog(context);
-            return true;
-        } else if (Shizuku.checkSelfPermission() != 0) {
-            Toast.makeText(context, R.string.wei_shou_quan_sui_ti_shi, Toast.LENGTH_SHORT).show();
-            Shizuku.requestPermission(1);
-            return true;
-        }
-        if (mode == 1 && Shizuku.getUid() != 0) {
-            new AlertDialog.Builder(context)
-                    .setTitle(R.string.shizuku_startup_method_are_inconsistent_title)
-                    .setMessage(R.string.shizuku_startup_method_are_inconsistent_message_root)
-                    .setPositiveButton(R.string.ok, null)
-                    .show();
-            return true;
-        } else if (mode == 2 && Shizuku.getUid() != 2000) {
-            new AlertDialog.Builder(context)
-                    .setTitle(R.string.shizuku_startup_method_are_inconsistent_title)
-                    .setMessage(R.string.shizuku_startup_method_are_inconsistent_message_adb)
-                    .setPositiveButton(R.string.ok, null)
-                    .show();
-            return true;
-        }
-        return false;
     }
 
     public void showInstallShizukuDialog(Context context) {
@@ -560,15 +496,6 @@ public class MainActivity extends AppCompatActivity implements View.OnClickListe
                 })
                 .setNegativeButton(R.string.cancel, null)
                 .show();
-    }
-
-    private long getAvailableMemoryMB() {
-        ActivityManager activityManager = context.getSystemService(ActivityManager.class);
-        ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
-        activityManager.getMemoryInfo(memoryInfo);
-        long totalMemoryMB = memoryInfo.totalMem / (1024 * 1024);
-        long availableMemoryMB = memoryInfo.availMem / (1024 * 1024);
-        return (long) (availableMemoryMB - (totalMemoryMB * 0.05));
     }
 
     @Override

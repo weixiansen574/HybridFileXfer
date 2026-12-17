@@ -12,6 +12,7 @@ import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
@@ -24,6 +25,7 @@ import top.weixiansen574.hybridfilexfer.core.callback.ClientCallBack;
 import top.weixiansen574.hybridfilexfer.core.callback.ServerHandshakeCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.TransferFileCallback;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.protocol.DataChannelHandshake;
 import top.weixiansen574.hybridfilexfer.core.protocol.HmacAuth;
 import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
@@ -46,12 +48,26 @@ public abstract class AbstractHFXServer extends HFXService {
     protected String remoteHomeDir;
     protected String connectedClientId;
     protected int preferredBlockSize = ProtocolConstants.DEFAULT_BLOCK_SIZE;
+    protected int serverCapabilities = ProtocolConstants.ALL_V4_5_CAPS;
     protected SessionAuthProvider authProvider = SessionAuthProvider.NO_AUTH;
     private volatile List<ServerNetInterface> activeRails = Collections.emptyList();
     private final AtomicBoolean peerLoopExitNotified = new AtomicBoolean(false);
 
     public void setAuthProvider(SessionAuthProvider authProvider) {
         this.authProvider = authProvider != null ? authProvider : SessionAuthProvider.NO_AUTH;
+    }
+
+    public void setServerCapabilities(int serverCapabilities) {
+        this.serverCapabilities = serverCapabilities;
+    }
+
+    @Override
+    protected ByteBuffer allocateLazyBuffer(int size) {
+        return createBuffer(size);
+    }
+
+    public List<IpcV2Dtos.QuickPath> fetchPeerQuickPaths() throws IOException {
+        return fetchPeerQuickPathsInternal();
     }
 
     public void setPreferredBlockSize(int preferredBlockSize) {
@@ -122,6 +138,8 @@ public abstract class AbstractHFXServer extends HFXService {
 
         DataByteChannel acceptedControl;
         List<TransferConnection> acceptedConnections;
+        List<DegradedRailRecord> acceptedDegraded = Collections.emptyList();
+        boolean acceptedDecoupled = false;
 
         while (true) {
             SocketChannel controlSocket = ssc.accept();
@@ -151,7 +169,8 @@ public abstract class AbstractHFXServer extends HFXService {
                 ctrl.readFully(nonceC);
                 int requestedAdbStreams = ctrl.readUnsignedByte();
 
-                int negCaps = clientCaps & ProtocolConstants.ALL_V4_CAPS;
+                int negCaps = clientCaps & this.serverCapabilities;
+                boolean decoupled = (negCaps & ProtocolConstants.CAP_DECOUPLED_DATA_RAILS) != 0;
                 boolean authRequired = authProvider.isAuthRequired();
 
                 ctrl.writeBoolean(true);
@@ -219,28 +238,43 @@ public abstract class AbstractHFXServer extends HFXService {
                     }
                 }
 
-                List<TransferConnection> dataConns = acceptDataChannelsParallel(
-                        ssc, controlSocket, ctrl, sessionInterfaces, effectiveStreamCounts,
-                        totalStreams, sessionToken, callback);
-                if (dataConns == null) {
-                    closeQuietly(ctrl);
-                    continue;
-                }
-
-                // Confirm handshake completion on control channel
-                boolean clientReady = ctrl.readBoolean();
-                if (!clientReady) {
-                    String failedRail = "unknown";
-                    try {
-                        failedRail = ctrl.readUTF();
-                    } catch (IOException ignored) {
+                List<TransferConnection> dataConns;
+                List<DegradedRailRecord> degradedList = Collections.emptyList();
+                if (decoupled) {
+                    DecoupledAcceptOutcome outcome = acceptDataChannelsDecoupled(
+                            ssc, controlSocket, ctrl, sessionInterfaces, effectiveStreamCounts,
+                            totalStreams, sessionToken, callback);
+                    if (outcome == null) {
+                        closeQuietly(ctrl);
+                        continue;
                     }
-                    closeConnections(dataConns);
-                    closeQuietly(ctrl);
-                    callback.onAcceptFailed(failedRail);
-                    continue;
+                    dataConns = outcome.connections;
+                    degradedList = outcome.degradedRails;
+                    ctrl.writeBoolean(true);
+                } else {
+                    dataConns = acceptDataChannelsParallel(
+                            ssc, controlSocket, ctrl, sessionInterfaces, effectiveStreamCounts,
+                            totalStreams, sessionToken, callback);
+                    if (dataConns == null) {
+                        closeQuietly(ctrl);
+                        continue;
+                    }
+
+                    // Confirm handshake completion on control channel
+                    boolean clientReady = ctrl.readBoolean();
+                    if (!clientReady) {
+                        String failedRail = "unknown";
+                        try {
+                            failedRail = ctrl.readUTF();
+                        } catch (IOException ignored) {
+                        }
+                        closeConnections(dataConns);
+                        closeQuietly(ctrl);
+                        callback.onAcceptFailed(failedRail);
+                        continue;
+                    }
+                    ctrl.writeBoolean(true);
                 }
-                ctrl.writeBoolean(true);
 
                 this.activeRails = Collections.unmodifiableList(new ArrayList<>(sessionInterfaces));
                 this.negotiatedCapabilities = negCaps;
@@ -248,6 +282,8 @@ public abstract class AbstractHFXServer extends HFXService {
                 this.connectedClientId = clientId;
                 acceptedControl = ctrl;
                 acceptedConnections = dataConns;
+                acceptedDegraded = degradedList;
+                acceptedDecoupled = decoupled;
                 break;
             } catch (IOException e) {
                 closeQuietly(ctrl);
@@ -257,7 +293,7 @@ public abstract class AbstractHFXServer extends HFXService {
             }
         }
 
-        // Allocate remote and local buffers using negotiatedBlockSize
+        // Buffer budget exchange: lazy under CAP_DECOUPLED_DATA_RAILS, eager for legacy v400 peers
         acceptedControl.writeInt(remoteBufferCount);
         if (!acceptedControl.readBoolean()) {
             callback.onRemoteOOM();
@@ -267,27 +303,37 @@ public abstract class AbstractHFXServer extends HFXService {
             return;
         }
 
-        for (int i = 0; i < localBufferCount; i++) {
-            ByteBuffer buffer = createBuffer(negotiatedBlockSize);
-            if (buffer != null) {
-                buffers.add(buffer);
-            } else {
-                freeBuffers();
-                acceptedControl.writeBoolean(false);
-                closeConnections(acceptedConnections);
-                closeQuietly(acceptedControl);
-                closeQuietly(ssc);
-                callback.onLocalOOM(i, localBufferCount);
-                return;
+        if (acceptedDecoupled) {
+            this.plannedLocalBufferCount = Math.max(16, localBufferCount);
+            acceptedControl.writeBoolean(true);
+        } else {
+            this.plannedLocalBufferCount = 0;
+            for (int i = 0; i < localBufferCount; i++) {
+                ByteBuffer buffer = createBuffer(negotiatedBlockSize);
+                if (buffer != null) {
+                    buffers.add(buffer);
+                } else {
+                    freeBuffers();
+                    acceptedControl.writeBoolean(false);
+                    closeConnections(acceptedConnections);
+                    closeQuietly(acceptedControl);
+                    closeQuietly(ssc);
+                    callback.onLocalOOM(i, localBufferCount);
+                    return;
+                }
             }
+            acceptedControl.writeBoolean(true);
         }
-        acceptedControl.writeBoolean(true);
 
         this.remoteFileSystem = acceptedControl.readInt();
         this.remoteHomeDir = acceptedControl.readUTF();
         this.ctChannel = acceptedControl;
         this.connections = acceptedConnections;
+        this.degradedRails = Collections.unmodifiableList(new ArrayList<>(acceptedDegraded));
         this.peerLoopExitNotified.set(false);
+        for (DegradedRailRecord d : acceptedDegraded) {
+            callback.onRailDegraded(d.railId, d.name, d.railType, d.reasonCode, d.detail);
+        }
         callback.onConnectSuccess();
     }
 
@@ -315,6 +361,9 @@ public abstract class AbstractHFXServer extends HFXService {
                         return true;
                     case ControllerIdentifiers.MKDIR:
                         handlePeerMkdir();
+                        return true;
+                    case ControllerIdentifiers.GET_QUICK_PATHS:
+                        writePeerQuickPathsResponse();
                         return true;
                     case ControllerIdentifiers.REQUEST_RECEIVE:
                         safeCallback.onReceiving();
@@ -445,6 +494,174 @@ public abstract class AbstractHFXServer extends HFXService {
             }
         }
         return file.delete();
+    }
+
+    private static final class DecoupledAcceptOutcome {
+        final List<TransferConnection> connections;
+        final List<DegradedRailRecord> degradedRails;
+
+        DecoupledAcceptOutcome(List<TransferConnection> connections, List<DegradedRailRecord> degradedRails) {
+            this.connections = connections;
+            this.degradedRails = degradedRails;
+        }
+    }
+
+    private DecoupledAcceptOutcome acceptDataChannelsDecoupled(
+            ServerSocketChannel ssc,
+            SocketChannel controlSocket,
+            DataByteChannel ctrl,
+            List<ServerNetInterface> interfaceList,
+            int[] streamCounts,
+            int totalStreams,
+            byte[] sessionToken,
+            ServerHandshakeCallback callback) throws IOException {
+
+        TransferConnection[][] slots = new TransferConnection[interfaceList.size()][];
+        for (int i = 0; i < interfaceList.size(); i++) {
+            slots[i] = new TransferConnection[streamCounts[i]];
+        }
+
+        int accepted = 0;
+        long deadline = System.currentTimeMillis() + ProtocolConstants.DATA_HANDSHAKE_TIMEOUT_MS;
+        Selector selector = Selector.open();
+        try {
+            ssc.configureBlocking(false);
+            controlSocket.configureBlocking(false);
+            ssc.register(selector, SelectionKey.OP_ACCEPT);
+            controlSocket.register(selector, SelectionKey.OP_READ);
+
+            while (accepted < totalStreams) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) {
+                    closeSlots(slots);
+                    callback.onAcceptFailed("timeout");
+                    return null;
+                }
+                selector.select(Math.min(remaining, 250));
+                Set<SelectionKey> keys = selector.selectedKeys();
+                boolean controlReadable = false;
+                for (SelectionKey key : keys) {
+                    if (key.isValid() && key.isReadable() && key.channel() == controlSocket) {
+                        controlReadable = true;
+                        break;
+                    }
+                }
+                if (controlReadable) {
+                    keys.clear();
+                    break;
+                }
+
+                Iterator<SelectionKey> it = keys.iterator();
+                while (it.hasNext()) {
+                    SelectionKey key = it.next();
+                    it.remove();
+                    if (!key.isValid()) {
+                        continue;
+                    }
+                    if (key.isAcceptable() && key.channel() == ssc) {
+                        SocketChannel dataSc = ssc.accept();
+                        if (dataSc == null) {
+                            continue;
+                        }
+                        try {
+                            DataChannelHandshake.DataHello hello =
+                                    DataChannelHandshake.readClientHelloWithTimeout(
+                                            dataSc, ProtocolConstants.DATA_HELLO_READ_TIMEOUT_MS);
+                            boolean valid = DataChannelHandshake.tokenMatches(sessionToken, hello.sessionToken)
+                                    && hello.railId >= 0
+                                    && hello.railId < interfaceList.size()
+                                    && hello.streamIndex >= 0
+                                    && hello.streamIndex < streamCounts[hello.railId]
+                                    && slots[hello.railId][hello.streamIndex] == null;
+                            if (!valid) {
+                                try {
+                                    DataChannelHandshake.writeServerAck(dataSc, false);
+                                } catch (IOException ignored) {
+                                }
+                                closeQuietly(dataSc);
+                                continue;
+                            }
+                            dataSc.configureBlocking(true);
+                            SocketTuner.tune(dataSc);
+                            DataChannelHandshake.writeServerAck(dataSc, true);
+
+                            ServerNetInterface rail = interfaceList.get(hello.railId);
+                            slots[hello.railId][hello.streamIndex] = new TransferConnection(
+                                    hello.railId,
+                                    hello.streamIndex,
+                                    rail.name,
+                                    rail.railType,
+                                    new DataByteChannel(dataSc));
+                            accepted++;
+                            callback.onRailAccepted(rail.name, hello.railId, hello.streamIndex, streamCounts[hello.railId]);
+                        } catch (IOException e) {
+                            closeQuietly(dataSc);
+                        }
+                    }
+                }
+            }
+        } finally {
+            restoreBlocking(ssc, controlSocket, selector);
+        }
+
+        boolean commitOk;
+        try {
+            commitOk = ctrl.readBoolean();
+        } catch (IOException e) {
+            closeSlots(slots);
+            return null;
+        }
+        if (!commitOk) {
+            String failedName = "aborted";
+            try {
+                failedName = ctrl.readUTF();
+            } catch (IOException ignored) {
+            }
+            closeSlots(slots);
+            callback.onAcceptFailed(failedName);
+            return null;
+        }
+
+        int expectedStreams = ctrl.readInt();
+        int degradedCount = ctrl.readInt();
+        if (expectedStreams < 0 || degradedCount < 0 || degradedCount > 64) {
+            closeSlots(slots);
+            return null;
+        }
+        Set<Integer> degradedIds = new HashSet<>();
+        List<DegradedRailRecord> degradedList = new ArrayList<>(degradedCount);
+        for (int i = 0; i < degradedCount; i++) {
+            int rId = ctrl.readInt();
+            String rName = ctrl.readUTF();
+            String rReason = ctrl.readUTF();
+            String rDetail = ctrl.readUTF();
+            degradedIds.add(rId);
+            ServerNetInterface sni = (rId >= 0 && rId < interfaceList.size()) ? interfaceList.get(rId) : null;
+            RailType rType = sni != null ? sni.railType : RailType.inferFromInterfaceName(rName);
+            String addr = (sni != null && sni.address != null) ? sni.address.getHostAddress() : null;
+            String bind = (sni != null && sni.clientBindAddress != null) ? sni.clientBindAddress.getHostAddress() : null;
+            int sc = (rId >= 0 && rId < streamCounts.length) ? streamCounts[rId] : 1;
+            degradedList.add(new DegradedRailRecord(rId, rName, rType, addr, bind, sc, rReason, rDetail));
+        }
+
+        List<TransferConnection> ordered = new ArrayList<>(Math.max(0, expectedStreams));
+        for (int r = 0; r < slots.length; r++) {
+            if (degradedIds.contains(r)) {
+                for (int s = 0; s < slots[r].length; s++) {
+                    if (slots[r][s] != null) {
+                        slots[r][s].closeAbortively();
+                        slots[r][s] = null;
+                    }
+                }
+                continue;
+            }
+            for (int s = 0; s < slots[r].length; s++) {
+                if (slots[r][s] != null) {
+                    ordered.add(slots[r][s]);
+                }
+            }
+        }
+        return new DecoupledAcceptOutcome(ordered, degradedList);
     }
 
     private List<TransferConnection> acceptDataChannelsParallel(
@@ -628,9 +845,8 @@ public abstract class AbstractHFXServer extends HFXService {
     private static void closeConnections(List<TransferConnection> list) {
         if (list == null) return;
         for (TransferConnection conn : list) {
-            try {
-                conn.close();
-            } catch (IOException ignored) {
+            if (conn != null) {
+                conn.closeAbortively();
             }
         }
     }
@@ -645,6 +861,7 @@ public abstract class AbstractHFXServer extends HFXService {
         return executeWithControlLock(new ControlAction<Boolean>() {
             @Override
             public Boolean run() throws IOException {
+                ensureTransferBuffersAllocated();
                 ctChannel.writeShort(ControllerIdentifiers.REQUEST_RECEIVE);
                 return sendFiles(files, localDir, remoteDir, callback);
             }
@@ -656,6 +873,7 @@ public abstract class AbstractHFXServer extends HFXService {
         return executeWithControlLock(new ControlAction<Boolean>() {
             @Override
             public Boolean run() throws IOException {
+                ensureTransferBuffersAllocated();
                 ctChannel.writeShort(ControllerIdentifiers.REQUEST_SEND);
                 ctChannel.writeInt(files.size());
                 for (RemoteFile file : files) {

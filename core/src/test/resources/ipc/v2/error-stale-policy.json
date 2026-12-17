@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 28,
+  "error": {
+    "code": -32002,
+    "message": "Stale policy revision: expected=1, actual=2",
+    "data": {
+      "reasonCode": "STALE_POLICY_REVISION"
+    }
+  }
+}

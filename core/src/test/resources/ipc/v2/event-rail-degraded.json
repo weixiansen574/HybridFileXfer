@@ -1,0 +1,24 @@
+{
+  "jsonrpc": "2.0",
+  "method": "rail.degraded",
+  "params": {
+    "railId": 0,
+    "rail": {
+      "railId": 0,
+      "name": "USB_ADB",
+      "type": "ADB",
+      "address": "127.0.0.1",
+      "streamCount": 2,
+      "state": "DEGRADED",
+      "udcSpeed": "super-speed",
+      "udcPhysicalSpeed": "super-speed",
+      "lastError": "ADB device unavailable",
+      "degradedReason": "ADB_DEVICE_UNAVAILABLE"
+    },
+    "reasonCode": "ADB_DEVICE_UNAVAILABLE",
+    "controlSessionAlive": true,
+    "snapshotRevision": 15,
+    "sessionId": "sess-000011112222",
+    "networkEpoch": 3
+  }
+}

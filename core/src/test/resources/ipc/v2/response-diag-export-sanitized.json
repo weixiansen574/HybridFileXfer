@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 15,
+  "result": {
+    "content": "{\"sequence\":101,\"timestampEpochMs\":1765900000100,\"severity\":\"INFO\",\"component\":\"pc\",\"code\":\"SANITIZED_CHECK\",\"message\":\"token=[REDACTED]\"}\n",
+    "mimeType": "application/x-ndjson",
+    "nextSequence": 101,
+    "hasMore": false,
+    "droppedCount": 0,
+    "redactionVersion": 1
+  }
+}

@@ -9,8 +9,10 @@ import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -18,6 +20,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -28,6 +31,7 @@ import top.weixiansen574.hybridfilexfer.core.callback.ClientCallBack;
 import top.weixiansen574.hybridfilexfer.core.callback.ConnectServerCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.TransferFileCallback;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.protocol.DataChannelHandshake;
 import top.weixiansen574.hybridfilexfer.core.protocol.HmacAuth;
 import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
@@ -45,7 +49,9 @@ public abstract class HFXClient extends HFXService {
     private String clientId = UUID.randomUUID().toString();
     private byte[] pairSecret;
     private int requestedAdbStreams = 0; // 0 = accept server default; 1..8 = explicit request
-    private int clientCapabilities = ProtocolConstants.ALL_V4_CAPS;
+    private int clientCapabilities = ProtocolConstants.ALL_V4_5_CAPS;
+    private volatile int decoupledRailConnectTimeoutMs = ProtocolConstants.DECOUPLED_RAIL_CONNECT_TIMEOUT_MS;
+    private volatile boolean usbAdbPolicyEnabled = true;
     private volatile List<ServerNetInterface> negotiatedRails = Collections.emptyList();
     private volatile List<InetAddress> resolvedBindAddresses = Collections.emptyList();
     private volatile boolean adbRailFailedWithNonAdbAlternatives = false;
@@ -120,6 +126,23 @@ public abstract class HFXClient extends HFXService {
         this.clientCapabilities = capabilities;
     }
 
+    public void setDecoupledRailConnectTimeoutMs(int timeoutMs) {
+        this.decoupledRailConnectTimeoutMs = Math.max(200, timeoutMs);
+    }
+
+    public void setUsbAdbPolicyEnabled(boolean enabled) {
+        this.usbAdbPolicyEnabled = enabled;
+    }
+
+    @Override
+    protected ByteBuffer allocateLazyBuffer(int size) {
+        return createBuffer(size);
+    }
+
+    public List<IpcV2Dtos.QuickPath> fetchPeerQuickPaths() throws IOException {
+        return fetchPeerQuickPathsInternal();
+    }
+
     public boolean isAdbRailFailedWithNonAdbAlternatives() {
         return adbRailFailedWithNonAdbAlternatives;
     }
@@ -162,6 +185,14 @@ public abstract class HFXClient extends HFXService {
      */
     protected InetAddress resolveControlBindAddress(InetAddress controlAddress) {
         return null;
+    }
+
+    /**
+     * Hook returning the TCP port for a given data rail (defaults to {@link #serverPort}).
+     * Allows tests and future multi-port rail routing to direct data channels independently of L2.
+     */
+    protected int resolveDataChannelPort(ServerNetInterface rail) {
+        return serverPort;
     }
 
     /**
@@ -284,6 +315,105 @@ public abstract class HFXClient extends HFXService {
                 }
             }
 
+            boolean decoupled = (negotiatedCapabilities & ProtocolConstants.CAP_DECOUPLED_DATA_RAILS) != 0;
+            List<InetAddress> effectiveBinds = new ArrayList<>(rails.size());
+            for (ServerNetInterface rail : rails) {
+                effectiveBinds.add(resolveLocalBindAddress(rail));
+            }
+
+            if (decoupled) {
+                List<DegradedRailRecord> degradedList = new ArrayList<>();
+                boolean[] skipRail = new boolean[rails.size()];
+
+                if (hasAdbRail) {
+                    if (!usbAdbPolicyEnabled) {
+                        for (int i = 0; i < rails.size(); i++) {
+                            ServerNetInterface r = rails.get(i);
+                            if (isAdbRail(r)) {
+                                skipRail[i] = true;
+                                degradedList.add(new DegradedRailRecord(
+                                        i, r.name, r.railType,
+                                        r.address != null ? r.address.getHostAddress() : null,
+                                        effectiveBinds.get(i) != null ? effectiveBinds.get(i).getHostAddress() : null,
+                                        r.streamCount,
+                                        "ADB_POLICY_DISABLED",
+                                        "USB_ADB rail disabled by transfer policy"));
+                            }
+                        }
+                    } else {
+                        AdbRailPrepareResult prep = prepareAdbRailBeforeDataConnect(rails);
+                        if (prep != null && !prep.ready) {
+                            String reason = (prep.reason != null && !prep.reason.trim().isEmpty())
+                                    ? prep.reason.trim() : "ADB port forward unavailable";
+                            this.lastAdbRailFailureReason = reason;
+                            for (int i = 0; i < rails.size(); i++) {
+                                ServerNetInterface r = rails.get(i);
+                                if (isAdbRail(r)) {
+                                    skipRail[i] = true;
+                                    degradedList.add(new DegradedRailRecord(
+                                            i, r.name, r.railType,
+                                            r.address != null ? r.address.getHostAddress() : null,
+                                            effectiveBinds.get(i) != null ? effectiveBinds.get(i).getHostAddress() : null,
+                                            r.streamCount,
+                                            "ADB_DEVICE_UNAVAILABLE",
+                                            reason));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                List<TransferConnection> established = connectDataChannelsDecoupled(
+                        rails, effectiveBinds, skipRail, sessionToken, degradedList, callback);
+
+                // Atomic zero-retry L3 commit summary over L2 control channel
+                ctChannel.writeBoolean(true);
+                ctChannel.writeInt(established.size());
+                ctChannel.writeInt(degradedList.size());
+                for (DegradedRailRecord d : degradedList) {
+                    ctChannel.writeInt(d.railId);
+                    ctChannel.writeUTF(d.name != null ? d.name : "unknown");
+                    ctChannel.writeUTF(d.reasonCode != null ? d.reasonCode : "DATA_RAIL_UNREACHABLE");
+                    ctChannel.writeUTF(d.detail != null ? d.detail : "");
+                }
+
+                if (!ctChannel.readBoolean()) {
+                    closeConnectionsList(established);
+                    closeQuietly(ctChannel);
+                    return false;
+                }
+
+                connections = established;
+                degradedRails = Collections.unmodifiableList(new ArrayList<>(degradedList));
+                negotiatedRails = Collections.unmodifiableList(rails);
+                resolvedBindAddresses = Collections.unmodifiableList(effectiveBinds);
+
+                for (DegradedRailRecord d : degradedList) {
+                    callback.onRailDegraded(d.railId, d.name, d.railType, d.reasonCode, d.detail);
+                }
+
+                // Lazy buffer budget handshake: allocate zero buffers until first transfer on an active rail
+                int bufferCount = ctChannel.readInt();
+                this.plannedLocalBufferCount = Math.max(16, bufferCount);
+                ctChannel.writeBoolean(true);
+                if (!ctChannel.readBoolean()) {
+                    callback.onRemoteOOM();
+                    closeAllConnections();
+                    closeQuietly(ctChannel);
+                    return false;
+                }
+
+                ctChannel.writeInt(Directory.getCurrentFileSystem());
+                ctChannel.writeUTF(homeDir);
+
+                Set<String> distinctNames = new LinkedHashSet<>();
+                for (TransferConnection connection : connections) {
+                    distinctNames.add(connection.iName);
+                }
+                callback.onConnectSuccess(new ArrayList<>(distinctNames));
+                return true;
+            }
+
             if (hasAdbRail) {
                 AdbRailPrepareResult prep = prepareAdbRailBeforeDataConnect(rails);
                 if (prep != null && !prep.ready) {
@@ -313,11 +443,7 @@ public abstract class HFXClient extends HFXService {
                 }
             }
 
-            // Connect all (railId, streamIdx) data channels concurrently
-            List<InetAddress> effectiveBinds = new ArrayList<>(rails.size());
-            for (ServerNetInterface rail : rails) {
-                effectiveBinds.add(resolveLocalBindAddress(rail));
-            }
+            // Legacy v400 all-or-nothing parallel data-channel connect
             List<TransferConnection> established = connectDataChannelsParallel(
                     rails, effectiveBinds, totalStreams, sessionToken, controlSocket, hasNonAdbRail, callback);
             if (established == null) {
@@ -325,6 +451,7 @@ public abstract class HFXClient extends HFXService {
                 return false;
             }
             connections = established;
+            degradedRails = Collections.emptyList();
             negotiatedRails = Collections.unmodifiableList(rails);
             resolvedBindAddresses = Collections.unmodifiableList(effectiveBinds);
 
@@ -336,8 +463,9 @@ public abstract class HFXClient extends HFXService {
                 return false;
             }
 
-            // Allocate transfer buffers with negotiatedBlockSize
+            // Legacy eager transfer buffer allocation
             int bufferCount = ctChannel.readInt();
+            this.plannedLocalBufferCount = 0;
             for (int i = 0; i < bufferCount; i++) {
                 ByteBuffer buffer = createBuffer(negotiatedBlockSize);
                 if (buffer != null) {
@@ -380,6 +508,147 @@ public abstract class HFXClient extends HFXService {
             }
             callback.onConnectControlFailed();
             return false;
+        }
+    }
+
+    private static final class StreamAttemptResult {
+        final int railId;
+        final TransferConnection connection;
+        final Exception error;
+
+        StreamAttemptResult(int railId, TransferConnection connection, Exception error) {
+            this.railId = railId;
+            this.connection = connection;
+            this.error = error;
+        }
+    }
+
+    private List<TransferConnection> connectDataChannelsDecoupled(
+            List<ServerNetInterface> rails,
+            List<InetAddress> effectiveBinds,
+            boolean[] skipRail,
+            final byte[] sessionToken,
+            List<DegradedRailRecord> degradedOut,
+            final ConnectServerCallback callback) {
+        int candidateStreams = 0;
+        for (int i = 0; i < rails.size(); i++) {
+            if (!skipRail[i]) {
+                ServerNetInterface rail = rails.get(i);
+                callback.onConnectingTransferChannel(rail.name, rail.address, effectiveBinds.get(i));
+                candidateStreams += rail.streamCount;
+            }
+        }
+        if (candidateStreams == 0) {
+            return new ArrayList<>();
+        }
+
+        final int connectTimeoutMs = this.decoupledRailConnectTimeoutMs;
+        int poolSize = Math.min(candidateStreams, 16);
+        ExecutorService executor = Executors.newFixedThreadPool(poolSize, new ThreadFactory() {
+            private int seq = 0;
+
+            @Override
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "hfx-data-connect-" + (++seq));
+                t.setDaemon(true);
+                return t;
+            }
+        });
+
+        List<Future<StreamAttemptResult>> futures = new ArrayList<>(candidateStreams);
+        for (int railId = 0; railId < rails.size(); railId++) {
+            if (skipRail[railId]) {
+                continue;
+            }
+            final int rId = railId;
+            final ServerNetInterface rail = rails.get(railId);
+            final InetAddress effectiveBind = effectiveBinds.get(railId);
+            for (int sIdx = 0; sIdx < rail.streamCount; sIdx++) {
+                final int streamIdx = sIdx;
+                futures.add(executor.submit(new Callable<StreamAttemptResult>() {
+                    @Override
+                    public StreamAttemptResult call() {
+                        SocketChannel sc = null;
+                        try {
+                            sc = SocketChannel.open();
+                            SocketTuner.tune(sc);
+                            if (effectiveBind != null) {
+                                sc.bind(new InetSocketAddress(effectiveBind, 0));
+                            }
+                            sc.socket().connect(
+                                    new InetSocketAddress(rail.address, resolveDataChannelPort(rail)),
+                                    connectTimeoutMs);
+                            DataChannelHandshake.writeClientHelloAndAwaitAck(
+                                    sc, sessionToken, rId, streamIdx, Math.max(connectTimeoutMs, 2000));
+                            return new StreamAttemptResult(rId, new TransferConnection(
+                                    rId, streamIdx, rail.name, rail.railType, new DataByteChannel(sc)), null);
+                        } catch (Exception e) {
+                            closeQuietly(sc);
+                            return new StreamAttemptResult(rId, null, e);
+                        }
+                    }
+                }));
+            }
+        }
+        executor.shutdown();
+
+        Map<Integer, List<TransferConnection>> perRailConns = new HashMap<>();
+        Map<Integer, Exception> perRailError = new HashMap<>();
+        for (Future<StreamAttemptResult> f : futures) {
+            try {
+                StreamAttemptResult res = f.get();
+                if (res.connection != null) {
+                    List<TransferConnection> list = perRailConns.get(res.railId);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        perRailConns.put(res.railId, list);
+                    }
+                    list.add(res.connection);
+                } else if (res.error != null && !perRailError.containsKey(res.railId)) {
+                    perRailError.put(res.railId, res.error);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException ignored) {
+            }
+        }
+
+        List<TransferConnection> established = new ArrayList<>();
+        for (int railId = 0; railId < rails.size(); railId++) {
+            if (skipRail[railId]) {
+                continue;
+            }
+            ServerNetInterface rail = rails.get(railId);
+            List<TransferConnection> conns = perRailConns.get(railId);
+            Exception err = perRailError.get(railId);
+            if (err == null && conns != null && conns.size() == rail.streamCount) {
+                established.addAll(conns);
+            } else {
+                closeConnectionsList(conns);
+                String reasonCode = isAdbRail(rail) ? "ADB_DEVICE_UNAVAILABLE" : "DATA_RAIL_UNREACHABLE";
+                String detail = err != null && err.getMessage() != null ? err.getMessage() : "Data rail connect failed";
+                degradedOut.add(new DegradedRailRecord(
+                        railId,
+                        rail.name,
+                        rail.railType,
+                        rail.address != null ? rail.address.getHostAddress() : null,
+                        effectiveBinds.get(railId) != null ? effectiveBinds.get(railId).getHostAddress() : null,
+                        rail.streamCount,
+                        reasonCode,
+                        detail));
+            }
+        }
+        return established;
+    }
+
+    private static void closeConnectionsList(List<TransferConnection> list) {
+        if (list == null) {
+            return;
+        }
+        for (TransferConnection c : list) {
+            if (c != null) {
+                c.closeAbortively();
+            }
         }
     }
 
@@ -610,6 +879,7 @@ public abstract class HFXClient extends HFXService {
         return executeWithControlLock(new ControlAction<Boolean>() {
             @Override
             public Boolean run() throws IOException {
+                ensureTransferBuffersAllocated();
                 ctChannel.writeShort(ControllerIdentifiers.REQUEST_RECEIVE);
                 return sendFiles(files, localDir, remoteDir, callback);
             }
@@ -626,6 +896,7 @@ public abstract class HFXClient extends HFXService {
         return executeWithControlLock(new ControlAction<Boolean>() {
             @Override
             public Boolean run() throws IOException {
+                ensureTransferBuffersAllocated();
                 ctChannel.writeShort(ControllerIdentifiers.REQUEST_SEND);
                 ctChannel.writeInt(remoteFiles.size());
                 for (RemoteFile file : remoteFiles) {
@@ -693,6 +964,9 @@ public abstract class HFXClient extends HFXService {
                         return isRun;
                     case ControllerIdentifiers.MKDIR:
                         handleMkdir();
+                        return isRun;
+                    case ControllerIdentifiers.GET_QUICK_PATHS:
+                        writePeerQuickPathsResponse();
                         return isRun;
                     case ControllerIdentifiers.REQUEST_RECEIVE:
                         handleReceiveFiles();
@@ -800,9 +1074,8 @@ public abstract class HFXClient extends HFXService {
     protected void closeAllConnections() {
         if (connections != null) {
             for (TransferConnection transferConnection : connections) {
-                try {
-                    transferConnection.close();
-                } catch (IOException ignored) {
+                if (transferConnection != null) {
+                    transferConnection.closeAbortively();
                 }
             }
         }

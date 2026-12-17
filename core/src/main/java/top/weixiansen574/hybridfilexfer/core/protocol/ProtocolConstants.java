@@ -34,20 +34,42 @@ public final class ProtocolConstants {
     public static final int CAP_V4_FRAME_COALESCE = 1 << 2;
     public static final int CAP_DYNAMIC_BLOCK = 1 << 3;
     /**
-     * Client-advisory capability bit sent on fallback retry when a PC direct/mDNS connection
-     * cannot establish an ADB port forward for {@link RailType#ADB}. Servers supporting this flag
-     * omit ADB rails when at least one non-ADB rail is available. Backward-compatible with v400
-     * servers, which mask {@code clientCaps & ALL_V4_CAPS}.
+     * Client-advisory capability bit sent on legacy v400 fallback retry when a PC direct/mDNS
+     * connection cannot establish an ADB port forward for {@link RailType#ADB}.
      */
     public static final int CAP_EXCLUDE_ADB_RAIL = 1 << 4;
+
+    /**
+     * v4.5-0 (DECOUP-01): decouples L2 control session and lazy transfer buffer allocation from L3
+     * data-rail availability, allowing partial or zero data rails while L2 stays {@code CONNECTED}.
+     */
+    public static final int CAP_DECOUPLED_DATA_RAILS = 1 << 5;
+
+    /**
+     * v4.5-0 (DECOUP-02): enables zero-retry structured {@code rail.degraded} reporting during L3
+     * rail attachment instead of tearing down and retrying L2 handshake.
+     */
+    public static final int CAP_RAIL_DEGRADED_EVENT = 1 << 6;
+
+    /**
+     * v4.5-0 (UX-02): enables bounded read-only {@code peer.quick_paths.v1} catalog exchange over
+     * the L2 control channel without bumping {@link #VERSION_CODE}.
+     */
+    public static final int CAP_PEER_QUICK_PATHS_V1 = 1 << 7;
+
     public static final int ALL_V4_CAPS =
             CAP_MULTI_STREAM | CAP_AUTH_HMAC | CAP_V4_FRAME_COALESCE | CAP_DYNAMIC_BLOCK;
+
+    public static final int ALL_V4_5_CAPS =
+            ALL_V4_CAPS | CAP_DECOUPLED_DATA_RAILS | CAP_RAIL_DEGRADED_EVENT | CAP_PEER_QUICK_PATHS_V1;
 
     public static final String USB_ADB_RAIL_NAME = "USB_ADB";
     public static final int MAX_STREAMS_PER_RAIL = 8;
     public static final int DATA_HANDSHAKE_TIMEOUT_MS = 20_000;
     public static final int DATA_HELLO_READ_TIMEOUT_MS = 5_000;
     public static final int SOCKET_CONNECT_TIMEOUT_MS = 10_000;
+    public static final int DECOUPLED_RAIL_CONNECT_TIMEOUT_MS = 3_000;
+    public static final int DECOUPLED_TEARDOWN_BUDGET_MS = 3_500;
 
     private ProtocolConstants() {
     }

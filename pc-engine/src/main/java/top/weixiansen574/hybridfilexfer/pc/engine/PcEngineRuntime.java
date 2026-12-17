@@ -1,10 +1,17 @@
 package top.weixiansen574.hybridfilexfer.pc.engine;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+
 import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,12 +33,18 @@ import top.weixiansen574.hybridfilexfer.core.bean.TrafficInfo;
 import top.weixiansen574.hybridfilexfer.core.callback.ClientCallBack;
 import top.weixiansen574.hybridfilexfer.core.callback.ConnectServerCallback;
 import top.weixiansen574.hybridfilexfer.core.callback.TransferFileCallback;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcCapabilities;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcEvents;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcMethods;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcPayloads;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2ContractEngine;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.JsonRpcError;
 import top.weixiansen574.hybridfilexfer.core.ipc.SessionState;
 import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
+import top.weixiansen574.hybridfilexfer.core.protocol.RailType;
 import top.weixiansen574.hybridfilexfer.jdkcore.JdkHFXClient;
 import top.weixiansen574.hybridfilexfer.pc.engine.adb.AdbManager;
 import top.weixiansen574.hybridfilexfer.pc.engine.discovery.MdnsManager;
@@ -97,6 +110,8 @@ public class PcEngineRuntime implements AutoCloseable {
         public boolean simulateBlockedPairPortForTest = false;
         public boolean enableOnDemandAdbOnLoopbackForTest = false;
         public List<String> overrideQrCandidateIps;
+        public Path bookmarksPath;
+        public IpcV2ContractEngine.KnownFolderProvider knownFolderProvider;
 
         public EngineConfig() {
         }
@@ -122,6 +137,8 @@ public class PcEngineRuntime implements AutoCloseable {
             c.enableOnDemandAdbOnLoopbackForTest = this.enableOnDemandAdbOnLoopbackForTest;
             c.overrideQrCandidateIps = this.overrideQrCandidateIps != null
                     ? new ArrayList<>(this.overrideQrCandidateIps) : null;
+            c.bookmarksPath = this.bookmarksPath;
+            c.knownFolderProvider = this.knownFolderProvider;
             return c;
         }
     }
@@ -136,8 +153,10 @@ public class PcEngineRuntime implements AutoCloseable {
     private final QrImageGenerator qrImageGenerator;
     private final MdnsManager mdnsManager;
     private final PairingServer pairingServer;
+    private final IpcV2ContractEngine contractEngine;
 
     private final CopyOnWriteArrayList<EventListener> listeners = new CopyOnWriteArrayList<>();
+    private volatile String peerQuickPathsLoadedSessionId;
     private final Object lifecycleLock = new Object();
     private final Object discoveryMonitor = new Object();
 
@@ -205,6 +224,16 @@ public class PcEngineRuntime implements AutoCloseable {
                 : new MdnsManager(this.nicSelector, this.trustedPeerStore, this.deviceName);
 
         this.cachedNics = this.nicSelector.selectLocalNics();
+        this.contractEngine = new IpcV2ContractEngine(
+                "pc",
+                this.deviceId,
+                IpcCapabilities.DEFAULT_V2_CAPABILITIES,
+                this::emitEvent);
+        this.contractEngine.setKnownFolderProvider(
+                this.config.knownFolderProvider != null ? this.config.knownFolderProvider : new PcKnownFolders());
+        if (this.config.bookmarksPath != null) {
+            this.contractEngine.setBookmarkStore(new FileBookmarkStore(this.config.bookmarksPath));
+        }
 
         wireDiscoveryAndPairingCallbacks();
         if (this.config.enableMdns) {
@@ -406,6 +435,159 @@ public class PcEngineRuntime implements AutoCloseable {
         return pairingServer;
     }
 
+    public IpcV2ContractEngine getContractEngine() {
+        return contractEngine;
+    }
+
+    public static List<String> getSupportedMethods() {
+        return Collections.unmodifiableList(Arrays.asList(
+                IpcMethods.ENGINE_NEGOTIATE,
+                IpcMethods.ENGINE_GET_SNAPSHOT,
+                IpcMethods.ENGINE_REFRESH_NICS,
+                IpcMethods.ENGINE_SHUTDOWN,
+                IpcMethods.PAIR_START_QR,
+                IpcMethods.PAIR_CANCEL,
+                IpcMethods.PEERS_LIST,
+                IpcMethods.PEERS_REMOVE,
+                IpcMethods.SESSION_CONNECT,
+                IpcMethods.SESSION_DISCONNECT,
+                IpcMethods.SESSION_SET_RECONNECT_POLICY,
+                IpcMethods.FS_LIST,
+                IpcMethods.FS_MKDIR,
+                IpcMethods.FS_DELETE,
+                IpcMethods.FS_QUICK_PATHS_LIST,
+                IpcMethods.FS_BOOKMARKS_PUT,
+                IpcMethods.FS_BOOKMARKS_REMOVE,
+                IpcMethods.TRANSFER_START,
+                IpcMethods.TRANSFER_CANCEL,
+                IpcMethods.DIAG_GET_EVENTS,
+                IpcMethods.DIAG_EXPORT_SANITIZED,
+                IpcMethods.AUTH_GET_PATH_REPORT,
+                IpcMethods.POLICY_GET,
+                IpcMethods.POLICY_SET,
+                IpcMethods.POLICY_APPLY_RECOMMENDATION,
+                IpcMethods.POLICY_EMERGENCY_ROLLBACK,
+                IpcMethods.ROUTING_GET_DIAGNOSTICS
+        ));
+    }
+
+    public static List<String> getSupportedEvents() {
+        return Collections.unmodifiableList(Arrays.asList(
+                IpcEvents.PAIR_QR_READY,
+                IpcEvents.PAIR_SUCCEEDED,
+                IpcEvents.PAIR_FAILED,
+                IpcEvents.PAIR_EXPIRED,
+                IpcEvents.MDNS_PEER_DISCOVERED,
+                IpcEvents.MDNS_PEER_LOST,
+                IpcEvents.SESSION_STATE_CHANGED,
+                IpcEvents.RAIL_STATUS,
+                IpcEvents.RAIL_CONFLICT_RESOLVED,
+                IpcEvents.ADB_VERSION_WARNING,
+                IpcEvents.DIAGNOSTIC_WARNING,
+                IpcEvents.TRANSFER_PROGRESS,
+                IpcEvents.TRANSFER_COMPLETED,
+                IpcEvents.TRANSFER_ERROR,
+                IpcEvents.DIAG_EVENTS_AVAILABLE,
+                IpcEvents.POLICY_CHANGED,
+                IpcEvents.POLICY_ROLLBACK_COMPLETED,
+                IpcEvents.ROUTING_DIAGNOSTICS_UPDATED,
+                IpcEvents.FS_QUICK_PATHS_CHANGED,
+                IpcEvents.SESSION_RECONNECT_CHANGED,
+                IpcEvents.RAIL_DEGRADED
+        ));
+    }
+
+    // ---- v2 IPC Contract Methods ----
+
+    public IpcV2Dtos.IpcNegotiationResult negotiate(IpcV2Dtos.IpcNegotiationRequest req)
+            throws IpcV2ContractEngine.ContractException {
+        return contractEngine.negotiate(req, getSupportedMethods(), getSupportedEvents());
+    }
+
+    public IpcV2Dtos.DiagnosticEventsPage getDiagnosticEvents(IpcV2Dtos.DiagnosticEventsQuery query)
+            throws IpcV2ContractEngine.ContractException {
+        return contractEngine.getDiagnosticEvents(query);
+    }
+
+    public IpcV2Dtos.SanitizedDiagnosticExport exportSanitizedDiagnostics(IpcV2Dtos.SanitizedExportParams params)
+            throws IpcV2ContractEngine.ContractException {
+        return contractEngine.exportSanitizedDiagnostics(params);
+    }
+
+    public IpcV2Dtos.AuthPathReport getAuthPathReport() throws IpcV2ContractEngine.ContractException {
+        return contractEngine.getAuthPathReport();
+    }
+
+    public IpcV2Dtos.PolicyView getPolicyView() throws IpcV2ContractEngine.ContractException {
+        return contractEngine.getPolicyView();
+    }
+
+    public IpcV2Dtos.PolicyMutationResult setPolicy(JsonObject rawParams)
+            throws IpcV2ContractEngine.ContractException {
+        return contractEngine.setPolicy(rawParams);
+    }
+
+    public IpcV2Dtos.PolicyMutationResult applyPolicyRecommendation(
+            IpcV2Dtos.PolicyApplyRecommendationParams params) throws IpcV2ContractEngine.ContractException {
+        return contractEngine.applyRecommendation(params);
+    }
+
+    public IpcV2Dtos.PolicyMutationResult emergencyPolicyRollback(
+            IpcV2Dtos.PolicyEmergencyRollbackParams params) throws IpcV2ContractEngine.ContractException {
+        return contractEngine.emergencyRollback(params);
+    }
+
+    public IpcV2Dtos.RoutingView getRoutingDiagnostics() throws IpcV2ContractEngine.ContractException {
+        return contractEngine.getRoutingDiagnostics();
+    }
+
+    public IpcV2Dtos.QuickPathsListResult listQuickPaths(IpcV2Dtos.QuickPathsListParams params)
+            throws IpcV2ContractEngine.ContractException {
+        String side = (params != null && params.side != null && !params.side.trim().isEmpty())
+                ? params.side.trim().toLowerCase() : "all";
+        if ("remote".equals(side) || "all".equals(side)) {
+            maybeLoadPeerQuickPaths();
+        }
+        return contractEngine.listQuickPaths(params);
+    }
+
+    public IpcV2Dtos.BookmarksMutationResult putBookmark(IpcV2Dtos.BookmarksPutParams params)
+            throws IpcV2ContractEngine.ContractException {
+        return contractEngine.putBookmark(params);
+    }
+
+    public IpcV2Dtos.BookmarksMutationResult removeBookmark(IpcV2Dtos.BookmarksRemoveParams params)
+            throws IpcV2ContractEngine.ContractException {
+        return contractEngine.removeBookmark(params);
+    }
+
+    public IpcV2Dtos.SessionSetReconnectPolicyResult setReconnectPolicy(
+            IpcV2Dtos.SessionSetReconnectPolicyParams params) throws IpcV2ContractEngine.ContractException {
+        return contractEngine.setReconnectPolicy(params);
+    }
+
+    private void maybeLoadPeerQuickPaths() {
+        JdkHFXClient client = this.activeClient;
+        String currentSession = contractEngine.getSessionId();
+        if (client == null || currentSession == null || !client.isControlSessionAlive()) {
+            return;
+        }
+        if (currentSession.equals(this.peerQuickPathsLoadedSessionId)) {
+            return;
+        }
+        this.peerQuickPathsLoadedSessionId = currentSession;
+        if (!client.isPeerQuickPathsNegotiated()) {
+            contractEngine.setPeerQuickPaths(false, null, null);
+            return;
+        }
+        try {
+            List<IpcV2Dtos.QuickPath> remotePaths = client.fetchPeerQuickPaths();
+            contractEngine.setPeerQuickPaths(remotePaths != null, null, remotePaths);
+        } catch (IOException ignored) {
+            contractEngine.setPeerQuickPaths(false, null, null);
+        }
+    }
+
     public IpcDtos.EngineSnapshot getSnapshot() {
         IpcDtos.EngineSnapshot snapshot = new IpcDtos.EngineSnapshot();
         snapshot.engineRole = "pc";
@@ -421,12 +603,14 @@ public class PcEngineRuntime implements AutoCloseable {
         snapshot.discoveredPeers = mdnsManager.getDiscoveredPeers();
         snapshot.remoteHomeDir = this.effectiveHomeDir;
         snapshot.remoteFileSystem = Directory.getCurrentFileSystem();
+        contractEngine.populateSnapshotV2Fields(snapshot);
         return snapshot;
     }
 
     public IpcPayloads.NicsRefreshResult refreshNics() {
         List<IpcDtos.NicInfo> nics = nicSelector.selectLocalNics();
         this.cachedNics = nics;
+        contractEngine.bumpNetworkEpoch();
         if (this.config.enableMdns) {
             this.mdnsManager.refreshBindings(nics);
         }
@@ -711,6 +895,9 @@ public class PcEngineRuntime implements AutoCloseable {
 
             String resolvedHomeDir = resolveEffectiveHomeDir(p.homeDir);
             this.effectiveHomeDir = resolvedHomeDir;
+            this.contractEngine.setEffectiveHomeDir(resolvedHomeDir);
+            this.contractEngine.startNewSession(p.deviceId);
+            this.peerQuickPathsLoadedSessionId = null;
 
             int maxAttempts = "adb".equals(mode) ? 1 : 2;
             boolean connectedOk = false;
@@ -721,6 +908,8 @@ public class PcEngineRuntime implements AutoCloseable {
 
                 client = new JdkHFXClient(serverAddress, port, resolvedHomeDir, subnetBindResolver);
                 client.setClientId(this.deviceId);
+                client.setUsbAdbPolicyEnabled(contractEngine.isUsbAdbEnabledByPolicy());
+                client.setLocalQuickPathsProvider(contractEngine::computeLocalQuickPathsForPeerExport);
                 if (pairSecret != null && pairSecret.length > 0) {
                     client.setPairSecret(pairSecret);
                 }
@@ -729,11 +918,14 @@ public class PcEngineRuntime implements AutoCloseable {
                 }
                 if (excludeAdbRail) {
                     client.setClientCapabilities(ProtocolConstants.ALL_V4_CAPS | ProtocolConstants.CAP_EXCLUDE_ADB_RAIL);
-                } else if (!"adb".equals(mode)
-                        && (!isLoopbackHost(serverAddress) || config.enableOnDemandAdbOnLoopbackForTest)) {
-                    final String effectivePeerName = peerDeviceName;
-                    client.setAdbRailPreparer(rails ->
-                            prepareAdbRailOnDemand(p, port, effectivePeerName, lazyAdbHolder));
+                } else {
+                    client.setClientCapabilities(ProtocolConstants.ALL_V4_5_CAPS);
+                    if (!"adb".equals(mode)
+                            && (!isLoopbackHost(serverAddress) || config.enableOnDemandAdbOnLoopbackForTest)) {
+                        final String effectivePeerName = peerDeviceName;
+                        client.setAdbRailPreparer(rails ->
+                                prepareAdbRailOnDemand(p, port, effectivePeerName, lazyAdbHolder));
+                    }
                 }
                 client.setAutoSubnetBindEnabled(p.autoSubnetBind && config.defaultAutoSubnetBind);
                 client.setSpeedMonitorIntervalMs(config.progressThrottleMs);
@@ -779,6 +971,34 @@ public class PcEngineRuntime implements AutoCloseable {
                         connectError.set("Data channel failed for " + name + " ("
                                 + (inetAddress != null ? inetAddress.getHostAddress() : "unknown") + "): "
                                 + (e != null ? e.getMessage() : "error"));
+                    }
+
+                    @Override
+                    public void onRailDegraded(int railId,
+                                               String name,
+                                               RailType railType,
+                                               String reasonCode,
+                                               String detail) {
+                        IpcDtos.RailStatusInfo railInfo = new IpcDtos.RailStatusInfo();
+                        railInfo.railId = railId;
+                        railInfo.name = name;
+                        railInfo.type = railType != null ? railType.name() : "OTHER";
+                        railInfo.state = "DEGRADED";
+                        railInfo.degradedReason = reasonCode;
+                        railInfo.lastError = detail;
+                        contractEngine.setDegradedReason(reasonCode);
+                        IpcV2Dtos.RailChangePayload degradedPayload =
+                                contractEngine.buildRailChangePayload(railId, railInfo, reasonCode, true);
+                        emitEvent(IpcEvents.RAIL_DEGRADED, degradedPayload);
+                        contractEngine.recordDiagnosticEvent("WARN", "handshake", "RAIL_DEGRADED",
+                                name + " degraded (" + reasonCode + "): " + (detail != null ? detail : ""),
+                                railId, null, Collections.singletonMap("reasonCode", reasonCode));
+                        if (railType == RailType.ADB || ProtocolConstants.USB_ADB_RAIL_NAME.equalsIgnoreCase(name)) {
+                            emitEvent(IpcEvents.DIAGNOSTIC_WARNING, new IpcPayloads.DiagnosticWarningPayload(
+                                    "ADB_RAIL_SKIPPED_FALLBACK",
+                                    "USB_ADB rail unavailable (" + (detail != null ? detail : reasonCode)
+                                            + "); continuing on remaining rails without handshake retry."));
+                        }
                     }
 
                     @Override
@@ -838,6 +1058,15 @@ public class PcEngineRuntime implements AutoCloseable {
                 this.sessionEndedLatch = endedLatch;
                 List<IpcDtos.RailStatusInfo> connectedRails = establishedClient.getRailStatusInfos("CONNECTED", null);
                 this.activeRails = connectedRails;
+                List<IpcDtos.RailStatusInfo> activeConnectedOnly = new ArrayList<>();
+                for (IpcDtos.RailStatusInfo r : connectedRails) {
+                    if ("CONNECTED".equals(r.state)) {
+                        activeConnectedOnly.add(r);
+                    }
+                }
+                contractEngine.setPrimaryRailId(
+                        activeConnectedOnly.size() == 1 ? activeConnectedOnly.get(0).railId : null);
+                contractEngine.resetReconnectStatus(null);
                 transitionState(SessionState.CONNECTED, "Connected to " + serverAddress + ":" + port);
                 emitRailStatus(connectedRails);
             }
@@ -971,6 +1200,9 @@ public class PcEngineRuntime implements AutoCloseable {
             }
         }
         emitRailStatus(Collections.emptyList());
+        contractEngine.resetReconnectStatus("USER_DISCONNECTED");
+        contractEngine.clearSession();
+        this.peerQuickPathsLoadedSessionId = null;
         transitionState(SessionState.IDLE, "Disconnected");
         return new IpcPayloads.OkResult(true, "Disconnected");
     }
@@ -1064,6 +1296,10 @@ public class PcEngineRuntime implements AutoCloseable {
             if (state != SessionState.CONNECTED || activeClient == null || !activeClient.isSessionActive()) {
                 throw new EngineException(JsonRpcError.INVALID_STATE,
                         "Cannot start transfer while state is " + state);
+            }
+            if (!activeClient.hasActiveDataRails()) {
+                throw new EngineException(JsonRpcError.INVALID_STATE,
+                        "NO_ACTIVE_DATA_RAILS: Control session is alive without active data rails");
             }
             client = activeClient;
             transitionState(SessionState.TRANSFERRING, "Transferring (" + direction + ")");
@@ -1424,6 +1660,8 @@ public class PcEngineRuntime implements AutoCloseable {
                 }
             }
             emitRailStatus(Collections.emptyList());
+            contractEngine.clearSession();
+            this.peerQuickPathsLoadedSessionId = null;
             transitionState(SessionState.IDLE, "Session closed");
         }
     }
@@ -1441,6 +1679,8 @@ public class PcEngineRuntime implements AutoCloseable {
             this.activeRails = Collections.emptyList();
         }
         emitRailStatus(Collections.emptyList());
+        contractEngine.clearSession();
+        this.peerQuickPathsLoadedSessionId = null;
         transitionState(SessionState.ERROR, errorDetail);
     }
 
@@ -1462,8 +1702,12 @@ public class PcEngineRuntime implements AutoCloseable {
             }
             this.state = next;
         }
-        emitEvent(IpcEvents.SESSION_STATE_CHANGED,
-                new IpcPayloads.SessionStateChangedPayload(prev, next, detail));
+        IpcPayloads.SessionStateChangedPayload payload =
+                new IpcPayloads.SessionStateChangedPayload(prev, next, detail);
+        payload.snapshotRevision = contractEngine.bumpSnapshotRevision();
+        payload.sessionId = contractEngine.getSessionId();
+        payload.networkEpoch = contractEngine.getNetworkEpoch();
+        emitEvent(IpcEvents.SESSION_STATE_CHANGED, payload);
     }
 
     private void emitRailStatus(List<IpcDtos.RailStatusInfo> rails) {
@@ -1471,6 +1715,9 @@ public class PcEngineRuntime implements AutoCloseable {
         if (rails != null) {
             payload.rails.addAll(rails);
         }
+        payload.snapshotRevision = contractEngine.bumpSnapshotRevision();
+        payload.sessionId = contractEngine.getSessionId();
+        payload.networkEpoch = contractEngine.getNetworkEpoch();
         emitEvent(IpcEvents.RAIL_STATUS, payload);
     }
 
@@ -1629,5 +1876,69 @@ public class PcEngineRuntime implements AutoCloseable {
 
     private static String errMessage(Throwable t) {
         return t.getMessage() != null ? t.getMessage() : t.toString();
+    }
+
+    private static final class FileBookmarkStore implements IpcV2ContractEngine.BookmarkStore {
+        private final Path filePath;
+        private final Map<String, IpcV2Dtos.QuickPath> cache = new LinkedHashMap<>();
+
+        FileBookmarkStore(Path filePath) {
+            this.filePath = filePath;
+        }
+
+        @Override
+        public synchronized List<IpcV2Dtos.QuickPath> loadAll() {
+            cache.clear();
+            if (filePath != null && Files.exists(filePath)) {
+                try {
+                    String raw = Files.readString(filePath, StandardCharsets.UTF_8);
+                    JsonElement el = IpcJson.parse(raw);
+                    if (el != null && el.isJsonArray()) {
+                        JsonArray arr = el.getAsJsonArray();
+                        for (int i = 0; i < arr.size(); i++) {
+                            IpcV2Dtos.QuickPath qp = IpcJson.fromJson(arr.get(i), IpcV2Dtos.QuickPath.class);
+                            if (qp != null && qp.id != null) {
+                                cache.put(qp.id, qp);
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            return new ArrayList<>(cache.values());
+        }
+
+        @Override
+        public synchronized void upsert(IpcV2Dtos.QuickPath bookmark) {
+            if (bookmark == null || bookmark.id == null) {
+                return;
+            }
+            cache.put(bookmark.id, bookmark.copy());
+            persistQuietly();
+        }
+
+        @Override
+        public synchronized boolean removeById(String id) {
+            boolean removed = cache.remove(id) != null;
+            if (removed) {
+                persistQuietly();
+            }
+            return removed;
+        }
+
+        private void persistQuietly() {
+            if (filePath == null) {
+                return;
+            }
+            try {
+                Path parent = filePath.toAbsolutePath().getParent();
+                if (parent != null) {
+                    Files.createDirectories(parent);
+                }
+                Files.writeString(filePath, IpcJson.toJson(new ArrayList<>(cache.values())) + "\n",
+                        StandardCharsets.UTF_8);
+            } catch (IOException ignored) {
+            }
+        }
     }
 }

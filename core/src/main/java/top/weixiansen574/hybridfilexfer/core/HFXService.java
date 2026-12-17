@@ -1,10 +1,14 @@
 package top.weixiansen574.hybridfilexfer.core;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
 import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -25,7 +29,11 @@ import top.weixiansen574.hybridfilexfer.core.bean.RemoteFile;
 import top.weixiansen574.hybridfilexfer.core.bean.TrafficInfo;
 import top.weixiansen574.hybridfilexfer.core.callback.TransferFileCallback;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcDtos;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcFrameLimits;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.protocol.ProtocolConstants;
+import top.weixiansen574.hybridfilexfer.core.protocol.RailType;
 import top.weixiansen574.nio.DataByteChannel;
 
 public abstract class HFXService {
@@ -44,12 +52,49 @@ public abstract class HFXService {
     private boolean loopPausedForLocal = false;
 
     protected final LinkedBlockingDeque<ByteBuffer> buffers = new LinkedBlockingDeque<>();
+    protected final Object bufferAllocLock = new Object();
+    protected volatile int plannedLocalBufferCount = 0;
     protected DataByteChannel ctChannel;
     protected List<TransferConnection> connections;
+    protected volatile List<DegradedRailRecord> degradedRails = Collections.emptyList();
+    protected volatile LocalQuickPathsProvider localQuickPathsProvider;
     protected int negotiatedBlockSize = ProtocolConstants.DEFAULT_BLOCK_SIZE;
     protected int negotiatedCapabilities = 0;
     protected long speedMonitorIntervalMs = SpeedMonitorThread.DEFAULT_INTERVAL_MS;
     protected long transferAbortTimeoutMs = DEFAULT_TRANSFER_ABORT_TIMEOUT_MS;
+
+    public interface LocalQuickPathsProvider {
+        List<IpcV2Dtos.QuickPath> getLocalQuickPaths();
+    }
+
+    public static final class DegradedRailRecord {
+        public final int railId;
+        public final String name;
+        public final RailType railType;
+        public final String address;
+        public final String bindAddress;
+        public final int streamCount;
+        public final String reasonCode;
+        public final String detail;
+
+        public DegradedRailRecord(int railId,
+                                  String name,
+                                  RailType railType,
+                                  String address,
+                                  String bindAddress,
+                                  int streamCount,
+                                  String reasonCode,
+                                  String detail) {
+            this.railId = railId;
+            this.name = name;
+            this.railType = railType != null ? railType : RailType.OTHER;
+            this.address = address;
+            this.bindAddress = bindAddress;
+            this.streamCount = Math.max(1, streamCount);
+            this.reasonCode = reasonCode != null ? reasonCode : "DATA_RAIL_UNREACHABLE";
+            this.detail = detail;
+        }
+    }
 
     private volatile ReadFileCall activeReadFileCall;
     private volatile Thread activeReadThread;
@@ -84,6 +129,113 @@ public abstract class HFXService {
         this.transferAbortTimeoutMs = Math.max(200L, timeoutMs);
     }
 
+    public void setLocalQuickPathsProvider(LocalQuickPathsProvider provider) {
+        this.localQuickPathsProvider = provider;
+    }
+
+    public int getAllocatedBufferCount() {
+        return buffers.size();
+    }
+
+    public List<DegradedRailRecord> getDegradedRails() {
+        return degradedRails;
+    }
+
+    public boolean isControlSessionAlive() {
+        DataByteChannel ch = this.ctChannel;
+        return ch != null && ch.isOpen();
+    }
+
+    public boolean hasActiveDataRails() {
+        List<TransferConnection> conns = this.connections;
+        return conns != null && !conns.isEmpty();
+    }
+
+    public boolean isPeerQuickPathsNegotiated() {
+        return (negotiatedCapabilities & ProtocolConstants.CAP_PEER_QUICK_PATHS_V1) != 0;
+    }
+
+    protected ByteBuffer allocateLazyBuffer(int size) {
+        return null;
+    }
+
+    protected void ensureTransferBuffersAllocated() throws IOException {
+        if (!hasActiveDataRails()) {
+            throw new IOException("NO_ACTIVE_DATA_RAILS: Control session is alive without active data rails");
+        }
+        synchronized (bufferAllocLock) {
+            if (!buffers.isEmpty() || plannedLocalBufferCount <= 0) {
+                return;
+            }
+            for (int i = 0; i < plannedLocalBufferCount; i++) {
+                ByteBuffer buf = allocateLazyBuffer(negotiatedBlockSize);
+                if (buf == null) {
+                    buffers.clear();
+                    throw new IOException("LOCAL_OOM: Failed to lazily allocate transfer buffer "
+                            + i + "/" + plannedLocalBufferCount);
+                }
+                buffers.add(buf);
+            }
+        }
+    }
+
+    protected void writePeerQuickPathsResponse() throws IOException {
+        LocalQuickPathsProvider provider = this.localQuickPathsProvider;
+        List<IpcV2Dtos.QuickPath> paths = provider != null ? provider.getLocalQuickPaths() : null;
+        List<IpcV2Dtos.QuickPath> bounded = new ArrayList<>();
+        if (paths != null) {
+            int limit = Math.min(paths.size(), IpcFrameLimits.MAX_QUICK_PATHS);
+            for (int i = 0; i < limit; i++) {
+                if (paths.get(i) != null) {
+                    bounded.add(paths.get(i));
+                }
+            }
+        }
+        byte[] payload = IpcJson.toJson(bounded).getBytes(StandardCharsets.UTF_8);
+        if (payload.length > IpcFrameLimits.MAX_FRAME_BYTES) {
+            payload = "[]".getBytes(StandardCharsets.UTF_8);
+        }
+        ctChannel.writeInt(payload.length);
+        if (payload.length > 0) {
+            ctChannel.write(payload);
+        }
+    }
+
+    protected List<IpcV2Dtos.QuickPath> fetchPeerQuickPathsInternal() throws IOException {
+        if (!isPeerQuickPathsNegotiated()) {
+            return null;
+        }
+        return executeWithControlLock(new ControlAction<List<IpcV2Dtos.QuickPath>>() {
+            @Override
+            public List<IpcV2Dtos.QuickPath> run() throws IOException {
+                ctChannel.writeShort(ControllerIdentifiers.GET_QUICK_PATHS);
+                int byteLen = ctChannel.readInt();
+                if (byteLen < 0 || byteLen > IpcFrameLimits.MAX_FRAME_BYTES) {
+                    throw new IOException("Invalid peer quick paths payload size: " + byteLen);
+                }
+                if (byteLen == 0) {
+                    return new ArrayList<>();
+                }
+                byte[] raw = new byte[byteLen];
+                ctChannel.readFully(raw);
+                String json = new String(raw, StandardCharsets.UTF_8);
+                JsonElement el = IpcJson.parse(json);
+                List<IpcV2Dtos.QuickPath> out = new ArrayList<>();
+                if (el != null && el.isJsonArray()) {
+                    JsonArray arr = el.getAsJsonArray();
+                    int limit = Math.min(arr.size(), IpcFrameLimits.MAX_QUICK_PATHS);
+                    for (int i = 0; i < limit; i++) {
+                        IpcV2Dtos.QuickPath qp = IpcJson.fromJson(arr.get(i), IpcV2Dtos.QuickPath.class);
+                        if (qp != null) {
+                            out.add(qp);
+                        }
+                    }
+                }
+                return out;
+            }
+        });
+    }
+
     protected boolean isTransferInProgress() {
         return transferInProgress;
     }
@@ -93,10 +245,7 @@ public abstract class HFXService {
         if (conns != null) {
             for (TransferConnection conn : conns) {
                 if (conn != null) {
-                    try {
-                        conn.close();
-                    } catch (IOException ignored) {
-                    }
+                    conn.closeAbortively();
                 }
             }
         }
@@ -148,8 +297,14 @@ public abstract class HFXService {
 
     public boolean isSessionActive() {
         DataByteChannel ch = this.ctChannel;
+        if (ch == null || !ch.isOpen()) {
+            return false;
+        }
+        if ((negotiatedCapabilities & ProtocolConstants.CAP_DECOUPLED_DATA_RAILS) != 0) {
+            return true;
+        }
         List<TransferConnection> conns = this.connections;
-        return ch != null && ch.isOpen() && conns != null && !conns.isEmpty();
+        return conns != null && !conns.isEmpty();
     }
 
     public long getCurrentTransferredBytes(boolean upload) {
@@ -179,23 +334,44 @@ public abstract class HFXService {
 
     public List<IpcDtos.RailStatusInfo> getRailStatusInfos(String state, String udcSpeed) {
         List<TransferConnection> conns = this.connections;
-        if (conns == null || conns.isEmpty()) {
-            return new ArrayList<>();
-        }
         Map<Integer, IpcDtos.RailStatusInfo> byRail = new LinkedHashMap<>();
-        for (TransferConnection conn : conns) {
-            IpcDtos.RailStatusInfo info = byRail.get(conn.railId);
-            if (info == null) {
-                info = new IpcDtos.RailStatusInfo();
-                info.railId = conn.railId;
-                info.name = conn.iName;
-                info.type = conn.railType != null ? conn.railType.name() : "OTHER";
-                info.streamCount = 0;
-                info.state = state;
-                info.udcSpeed = udcSpeed;
-                byRail.put(conn.railId, info);
+        if (conns != null) {
+            for (TransferConnection conn : conns) {
+                IpcDtos.RailStatusInfo info = byRail.get(conn.railId);
+                if (info == null) {
+                    info = new IpcDtos.RailStatusInfo();
+                    info.railId = conn.railId;
+                    info.name = conn.iName;
+                    info.type = conn.railType != null ? conn.railType.name() : "OTHER";
+                    info.streamCount = 0;
+                    info.state = state;
+                    info.udcSpeed = udcSpeed;
+                    info.udcPhysicalSpeed = udcSpeed;
+                    byRail.put(conn.railId, info);
+                }
+                info.streamCount++;
             }
-            info.streamCount++;
+        }
+        List<DegradedRailRecord> degraded = this.degradedRails;
+        if (degraded != null) {
+            for (DegradedRailRecord d : degraded) {
+                if (d == null || byRail.containsKey(d.railId)) {
+                    continue;
+                }
+                IpcDtos.RailStatusInfo info = new IpcDtos.RailStatusInfo();
+                info.railId = d.railId;
+                info.name = d.name;
+                info.type = d.railType != null ? d.railType.name() : "OTHER";
+                info.address = d.address;
+                info.bindAddress = d.bindAddress;
+                info.streamCount = d.streamCount;
+                info.state = "DEGRADED";
+                info.udcSpeed = udcSpeed;
+                info.udcPhysicalSpeed = udcSpeed;
+                info.degradedReason = d.reasonCode;
+                info.lastError = d.detail;
+                byRail.put(d.railId, info);
+            }
         }
         return new ArrayList<>(byRail.values());
     }
@@ -271,7 +447,7 @@ public abstract class HFXService {
                 this.controlSelector = selector;
                 this.controlLoopThread = Thread.currentThread();
                 this.controlLoopRunning = true;
-                this.localTurnRequested = false;
+                // A local RPC may already own the channel before this loop starts.
                 this.loopPausedForLocal = false;
             }
             if (onLoopStarted != null) {
@@ -387,8 +563,8 @@ public abstract class HFXService {
     protected <T> T executeWithControlLock(ControlAction<T> action) throws IOException {
         boolean pausedLoop = false;
         synchronized (loopStateLock) {
-            if (controlLoopRunning && Thread.currentThread() != controlLoopThread) {
-                while (localTurnRequested && controlLoopRunning) {
+            if (Thread.currentThread() != controlLoopThread) {
+                while (localTurnRequested) {
                     try {
                         loopStateLock.wait();
                     } catch (InterruptedException e) {
@@ -396,9 +572,10 @@ public abstract class HFXService {
                         throw new IOException("Interrupted waiting for control channel turn", e);
                     }
                 }
+                // Reserve the turn even before startup so the loop cannot select RPC replies.
+                localTurnRequested = true;
+                pausedLoop = true;
                 if (controlLoopRunning) {
-                    localTurnRequested = true;
-                    pausedLoop = true;
                     Selector sel = controlSelector;
                     if (sel != null) {
                         sel.wakeup();
@@ -452,8 +629,8 @@ public abstract class HFXService {
         long deadline = System.currentTimeMillis() + Math.max(50L, timeoutMs);
         boolean pausedLoop = false;
         synchronized (loopStateLock) {
-            if (controlLoopRunning && Thread.currentThread() != controlLoopThread) {
-                while (localTurnRequested && controlLoopRunning) {
+            if (Thread.currentThread() != controlLoopThread) {
+                while (localTurnRequested) {
                     long remaining = deadline - System.currentTimeMillis();
                     if (remaining <= 0L || transferInProgress) {
                         return false;
@@ -465,9 +642,9 @@ public abstract class HFXService {
                         return false;
                     }
                 }
+                localTurnRequested = true;
+                pausedLoop = true;
                 if (controlLoopRunning) {
-                    localTurnRequested = true;
-                    pausedLoop = true;
                     Selector sel = controlSelector;
                     if (sel != null) {
                         sel.wakeup();
@@ -527,6 +704,7 @@ public abstract class HFXService {
 
     protected boolean sendFiles(List<RemoteFile> fileList, Directory localDir, Directory remoteDir,
                                 TransferFileCallback callback) throws IOException {
+        ensureTransferBuffersAllocated();
         final ReadFileCall readFileCall = createReadFileCall(buffers, fileList, localDir, remoteDir, connections.size());
         FutureTask<Void> readFileTask = new FutureTask<>(readFileCall);
         final Thread readThread = new Thread(readFileTask, "FileRead");
@@ -685,6 +863,7 @@ public abstract class HFXService {
     }
 
     protected boolean receiveFiles(TransferFileCallback callback) throws IOException {
+        ensureTransferBuffersAllocated();
         WriteFileCall writeFileCall = createWriteFileCall(buffers, connections.size());
         this.transferInProgress = true;
         this.activeWriteFileCall = writeFileCall;

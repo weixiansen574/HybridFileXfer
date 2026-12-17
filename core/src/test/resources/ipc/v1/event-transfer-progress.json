@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "method": "transfer.progress",
+  "params": {
+    "direction": "upload",
+    "totalBytes": 104857600,
+    "transferredBytes": 52428800,
+    "aggregateBps": 262144000,
+    "perRailBps": {
+      "wlan0": 262144000
+    },
+    "perRailCurrentFile": {
+      "wlan0": "/sdcard/Download/sample.bin"
+    },
+    "currentFile": "/sdcard/Download/sample.bin",
+    "elapsedMs": 200
+  }
+}

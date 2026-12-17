@@ -1,0 +1,52 @@
+{
+  "jsonrpc": "2.0",
+  "id": 21,
+  "result": {
+    "report": {
+      "networkEpoch": 3,
+      "sampledAtEpochMs": 1765900000000,
+      "scope": "RFC1918_ONLY",
+      "dnsClassification": "FAKE_IP",
+      "observationMode": "BIDIRECTIONAL_PROBE",
+      "directions": [
+        {
+          "direction": "PC_TO_ANDROID",
+          "railId": 0,
+          "sourceBindingStatus": "BOUND_SAME_SUBNET",
+          "observedPath": "DIRECT",
+          "rttMicros": 620,
+          "confidence": "HIGH"
+        },
+        {
+          "direction": "ANDROID_TO_PC",
+          "railId": 0,
+          "sourceBindingStatus": "TUN_EBPF_SUSPECTED",
+          "observedPath": "INTERCEPTED",
+          "rttMicros": 14800,
+          "failureCode": "FAKE_IP_OR_TPROXY_INTERCEPT",
+          "confidence": "MEDIUM"
+        }
+      ],
+      "confidence": "MEDIUM",
+      "evidenceCodes": [
+        "FAKE_IP_RANGE_198_18",
+        "ASYMMETRIC_RTT_DELTA"
+      ],
+      "status": "INTERCEPTED_SUSPECTED"
+    },
+    "guidanceCards": [
+      {
+        "id": "card-bypass-rfc1918-uid",
+        "networkEpoch": 3,
+        "reasonCode": "FAKE_IP_OR_TPROXY_INTERCEPT",
+        "category": "UID",
+        "titleKey": "routing.guidance.uid_bypass.title",
+        "detailKey": "routing.guidance.uid_bypass.detail",
+        "requiredTier": "T0",
+        "requiresConfirmation": true,
+        "recommendationId": "rec-socket-buffer-auto",
+        "available": true
+      }
+    ]
+  }
+}

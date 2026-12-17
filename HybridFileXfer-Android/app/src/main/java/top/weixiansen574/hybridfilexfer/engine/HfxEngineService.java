@@ -1,5 +1,6 @@
 package top.weixiansen574.hybridfilexfer.engine;
 
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,10 +9,12 @@ import android.app.Service;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.os.Build;
+import android.os.Environment;
 import android.os.IBinder;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
@@ -23,6 +26,9 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -37,13 +43,17 @@ import top.weixiansen574.hybridfilexfer.IOService;
 import top.weixiansen574.hybridfilexfer.R;
 import top.weixiansen574.hybridfilexfer.aidl.IHfxEngine;
 import top.weixiansen574.hybridfilexfer.aidl.IHfxEngineCallback;
+import top.weixiansen574.hybridfilexfer.bean.BookMark;
 import top.weixiansen574.hybridfilexfer.core.AbstractHFXServer;
 import top.weixiansen574.hybridfilexfer.core.Utils;
 import top.weixiansen574.hybridfilexfer.core.bean.RemoteFile;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcEvents;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcFrameLimits;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcJson;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcMethods;
 import top.weixiansen574.hybridfilexfer.core.ipc.IpcPayloads;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2ContractEngine;
+import top.weixiansen574.hybridfilexfer.core.ipc.IpcV2Dtos;
 import top.weixiansen574.hybridfilexfer.core.ipc.SessionState;
 import top.weixiansen574.hybridfilexfer.droidcore.HFXServer;
 
@@ -203,7 +213,198 @@ public class HfxEngineService extends Service {
                 appConfig.getMode(),
                 appConfig.getLocalBufferCount(),
                 appConfig.getRemoteBufferCount());
+        this.controller.setMemoryAvailabilityProvider(new HfxEngineController.MemoryAvailabilityProvider() {
+            @Override
+            public long getAvailableMemoryMB() {
+                ActivityManager am = getSystemService(ActivityManager.class);
+                if (am == null) {
+                    return -1L;
+                }
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                long totalMb = mi.totalMem / (1024L * 1024L);
+                long availMb = mi.availMem / (1024L * 1024L);
+                return (long) (availMb - (totalMb * 0.05d));
+            }
+        });
+        this.controller.setEnforceAuthReportOnStart(true);
+        this.controller.getContractEngine().setAuthReportProvider(new IpcV2ContractEngine.AuthReportProvider() {
+            @Override
+            public IpcV2Dtos.AuthPathReport getAuthPathReport() {
+                return probeAndroidAuthPathReadOnly();
+            }
+        });
+        this.controller.getContractEngine().setKnownFolderProvider(new IpcV2ContractEngine.KnownFolderProvider() {
+            @Override
+            public List<IpcV2Dtos.QuickPath> resolveLocalKnownFolders(String ownerId, String effectiveHomeDir) {
+                return resolveAndroidKnownFolders(ownerId);
+            }
+        });
+        this.controller.getContractEngine().setBookmarkStore(createConfigDbBookmarkStore(configDb, stableDeviceId));
         this.controller.addEventListener(this::handleControllerEvent);
+    }
+
+    private IpcV2Dtos.AuthPathReport probeAndroidAuthPathReadOnly() {
+        long start = System.currentTimeMillis();
+        IpcV2Dtos.AuthPathReport report = new IpcV2Dtos.AuthPathReport();
+        report.requestedTier = "T0";
+        report.effectiveTier = "T0";
+        report.derivedTier = "T0";
+        report.providerId = "standard-unprivileged";
+        report.status = "READY";
+        report.capabilities = new ArrayList<>(Collections.singletonList("APP_STORAGE_IO"));
+        report.unlockedCapabilities = new ArrayList<>(report.capabilities);
+        report.channels = new ArrayList<>();
+        report.requiresUserAction = Boolean.FALSE;
+
+        IpcV2Dtos.ChannelProbeFact shizukuFact = new IpcV2Dtos.ChannelProbeFact();
+        shizukuFact.channelId = "shizuku";
+        shizukuFact.transport = "BINDER";
+        try {
+            if (!Shizuku.pingBinder()) {
+                shizukuFact.available = Boolean.FALSE;
+                shizukuFact.status = "UNAVAILABLE";
+                shizukuFact.failureCode = "SHIZUKU_NOT_RUNNING";
+                report.failureCode = "SHIZUKU_NOT_RUNNING";
+                report.requiresUserAction = Boolean.TRUE;
+            } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                shizukuFact.available = Boolean.TRUE;
+                shizukuFact.status = "PERMISSION_REQUIRED";
+                shizukuFact.failureCode = "SHIZUKU_PERMISSION_REQUIRED";
+                report.failureCode = "SHIZUKU_PERMISSION_REQUIRED";
+                report.requiresUserAction = Boolean.TRUE;
+            } else {
+                int uid = Shizuku.getUid();
+                shizukuFact.available = Boolean.TRUE;
+                shizukuFact.observedUid = uid;
+                shizukuFact.status = "READY";
+                if (uid == 0) {
+                    report.effectiveTier = "T3";
+                    report.derivedTier = "T3";
+                    report.providerId = "shizuku-root";
+                    report.capabilities = Arrays.asList("APP_STORAGE_IO", "ANDROID_DATA_OBB_IO", "ROOT_RUNTIME_TUNE");
+                    report.unlockedCapabilities = new ArrayList<>(report.capabilities);
+                    shizukuFact.capabilities = Arrays.asList("ANDROID_DATA_OBB_IO", "ROOT_RUNTIME_TUNE");
+                } else if (uid == 2000) {
+                    report.effectiveTier = "T1";
+                    report.derivedTier = "T1";
+                    report.providerId = "shizuku-adb-shell";
+                    report.capabilities = Arrays.asList("APP_STORAGE_IO", "ANDROID_DATA_OBB_IO");
+                    report.unlockedCapabilities = new ArrayList<>(report.capabilities);
+                    shizukuFact.capabilities = Collections.singletonList("ANDROID_DATA_OBB_IO");
+                }
+            }
+        } catch (Throwable t) {
+            shizukuFact.available = Boolean.FALSE;
+            shizukuFact.status = "ERROR";
+            shizukuFact.failureCode = "SHIZUKU_PROBE_ERROR";
+        }
+        long elapsed = Math.max(0L, System.currentTimeMillis() - start);
+        shizukuFact.elapsedMs = elapsed;
+        report.elapsedMs = elapsed;
+        report.channels.add(shizukuFact);
+        return report;
+    }
+
+    private List<IpcV2Dtos.QuickPath> resolveAndroidKnownFolders(String ownerId) {
+        List<IpcV2Dtos.QuickPath> out = new ArrayList<>();
+        try {
+            File ext = Environment.getExternalStorageDirectory();
+            if (ext != null) {
+                IpcV2Dtos.QuickPath home = new IpcV2Dtos.QuickPath();
+                home.id = "local:home_override";
+                home.kind = "HOME_OVERRIDE";
+                home.side = "local";
+                home.ownerDeviceId = ownerId;
+                home.labelKey = "quick_path.storage_root";
+                home.path = ext.getAbsolutePath();
+                home.available = ext.exists() && ext.isDirectory();
+                if (!Boolean.TRUE.equals(home.available)) {
+                    home.unavailableReason = "PATH_NOT_FOUND";
+                }
+                out.add(home);
+            }
+            File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (dl != null) {
+                IpcV2Dtos.QuickPath downloads = new IpcV2Dtos.QuickPath();
+                downloads.id = "local:downloads";
+                downloads.kind = "DOWNLOADS";
+                downloads.side = "local";
+                downloads.ownerDeviceId = ownerId;
+                downloads.labelKey = "quick_path.downloads";
+                downloads.path = dl.getAbsolutePath();
+                downloads.available = dl.exists() && dl.isDirectory();
+                if (!Boolean.TRUE.equals(downloads.available)) {
+                    downloads.unavailableReason = "PATH_NOT_FOUND";
+                }
+                out.add(downloads);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static IpcV2ContractEngine.BookmarkStore createConfigDbBookmarkStore(
+            final ConfigDB configDb, final String localDeviceId) {
+        return new IpcV2ContractEngine.BookmarkStore() {
+            @Override
+            public List<IpcV2Dtos.QuickPath> loadAll() {
+                List<IpcV2Dtos.QuickPath> out = new ArrayList<>();
+                for (BookMark bm : configDb.getAllLocalBookmark()) {
+                    out.add(toQuickPath("local", localDeviceId, bm.path));
+                }
+                for (BookMark bm : configDb.getAllRemoteBookmark()) {
+                    out.add(toQuickPath("remote", localDeviceId, bm.path));
+                }
+                return out;
+            }
+
+            @Override
+            public void upsert(IpcV2Dtos.QuickPath bookmark) {
+                if (bookmark == null || bookmark.path == null) {
+                    return;
+                }
+                if ("remote".equals(bookmark.side)) {
+                    if (!configDb.checkRemoteBookmarkExists(bookmark.path)) {
+                        configDb.addRemoteBookmark(bookmark.path);
+                    }
+                } else {
+                    if (!configDb.checkLocalBookmarkExists(bookmark.path)) {
+                        configDb.addLocalBookmark(bookmark.path);
+                    }
+                }
+            }
+
+            @Override
+            public boolean removeById(String id) {
+                if (id == null) {
+                    return false;
+                }
+                for (BookMark bm : configDb.getAllLocalBookmark()) {
+                    if (id.equals(IpcV2ContractEngine.stableBookmarkId("local", localDeviceId, bm.path))) {
+                        return configDb.removeLocalBookmark(bm.id) > 0;
+                    }
+                }
+                for (BookMark bm : configDb.getAllRemoteBookmark()) {
+                    if (id.equals(IpcV2ContractEngine.stableBookmarkId("remote", localDeviceId, bm.path))) {
+                        return configDb.removeRemoteBookmark(bm.id) > 0;
+                    }
+                }
+                return false;
+            }
+
+            private IpcV2Dtos.QuickPath toQuickPath(String side, String ownerId, String path) {
+                IpcV2Dtos.QuickPath qp = new IpcV2Dtos.QuickPath();
+                qp.id = IpcV2ContractEngine.stableBookmarkId(side, ownerId, path);
+                qp.kind = "FAVORITE";
+                qp.side = side;
+                qp.ownerDeviceId = ownerId;
+                qp.labelKey = path;
+                qp.path = path;
+                qp.available = Boolean.TRUE;
+                return qp;
+            }
+        };
     }
 
     @Override
@@ -306,6 +507,9 @@ public class HfxEngineService extends Service {
                 public void onEvent(String eventName, Object payload) {
                     if (!open.get()) return;
                     String line = IpcJson.encodeEvent(eventName, payload);
+                    if (IpcFrameLimits.exceedsMaxFrameBytes(line)) {
+                        return;
+                    }
                     synchronized (writeLock) {
                         try {
                             writer.write(line);

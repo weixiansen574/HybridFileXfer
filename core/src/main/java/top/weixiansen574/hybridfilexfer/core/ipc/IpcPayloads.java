@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Shared IPC command parameter and event payload models matching RFC Section 5.2.
+ * Shared IPC command parameter and event payload models matching RFC Section 5.2 and v2 extensions.
  */
 public final class IpcPayloads {
     private IpcPayloads() {
@@ -157,6 +157,12 @@ public final class IpcPayloads {
         public SessionState current;
         public String detail;
 
+        // Optional v2 additions
+        public Long snapshotRevision;
+        public String sessionId;
+        public Long networkEpoch;
+        public IpcV2Dtos.RecoveryActionHint recoveryActionHint;
+
         public SessionStateChangedPayload() {
         }
 
@@ -169,6 +175,11 @@ public final class IpcPayloads {
 
     public static class RailStatusPayload {
         public List<IpcDtos.RailStatusInfo> rails = new ArrayList<>();
+
+        // Optional v2 additions
+        public Long snapshotRevision;
+        public String sessionId;
+        public Long networkEpoch;
     }
 
     public static class RailConflictResolvedPayload {

@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": 18,
+  "method": "policy.set",
+  "params": {
+    "expectedRevision": 2,
+    "patch": {
+      "mode": "MANUAL_OVERRIDE",
+      "usbAdbEnabled": false,
+      "schedulingMode": "HIGH_THROUGHPUT"
+    },
+    "confirmed": false
+  }
+}

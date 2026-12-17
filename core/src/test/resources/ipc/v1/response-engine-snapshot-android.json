@@ -1,0 +1,32 @@
+{
+  "jsonrpc": "2.0",
+  "id": null,
+  "result": {
+    "engineRole": "android",
+    "protocolVersion": 400,
+    "engineVersion": "4.0.0",
+    "state": "DISCOVERING",
+    "deviceId": "android-fixture-01",
+    "deviceName": "LabPhone-13",
+    "udcSpeed": "super-speed",
+    "vpnActive": false,
+    "nics": [
+      {
+        "name": "wlan0",
+        "displayName": "wlan0",
+        "ip": "192.168.50.20",
+        "prefixLength": 24,
+        "railType": "WIFI",
+        "recommended": true,
+        "selected": true,
+        "usbNic": false,
+        "vpn": false
+      }
+    ],
+    "rails": [],
+    "trustedPeers": [],
+    "discoveredPeers": [],
+    "remoteHomeDir": "/",
+    "remoteFileSystem": 0
+  }
+}

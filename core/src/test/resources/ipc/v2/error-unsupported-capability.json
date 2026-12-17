@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 30,
+  "error": {
+    "code": -32601,
+    "message": "Capability rail.hotplug.v1 is not supported on this engine",
+    "data": {
+      "reasonCode": "UNSUPPORTED_CAPABILITY"
+    }
+  }
+}
