@@ -793,6 +793,8 @@ public class HfxEngineController implements AutoCloseable {
                                     final IpcPayloads.ServerStartParams p,
                                     final List<ServerNetInterface> selectedInterfaces) {
         AbstractHFXServer server = null;
+        final AtomicBoolean handshakeOk = new AtomicBoolean(false);
+        final AtomicBoolean handshakeSessionStarted = new AtomicBoolean(false);
         try {
             server = backend.acquireServer(p.ioMode);
             if (server == null) {
@@ -819,7 +821,6 @@ public class HfxEngineController implements AutoCloseable {
             server.setAuthProvider(trustedPcStore);
 
             final AbstractHFXServer boundServer = server;
-            final AtomicBoolean handshakeOk = new AtomicBoolean(false);
             final String udcSpeed = lastAdvice != null ? lastAdvice.udcSpeed : UsbNicAdvisor.SPEED_UNKNOWN;
 
             boundServer.startServer(
@@ -828,6 +829,22 @@ public class HfxEngineController implements AutoCloseable {
                     Math.max(16, p.localBufferCount),
                     Math.max(16, p.remoteBufferCount),
                     new ServerHandshakeCallback() {
+                        private String handshakePeerId;
+
+                        private void ensureHandshakeSessionStarted() {
+                            synchronized (lifecycleLock) {
+                                String peerId = boundServer.getConnectedClientId();
+                                if (handshakeSessionStarted.compareAndSet(false, true)) {
+                                    contractEngine.startNewSession(peerId);
+                                    handshakePeerId = peerId;
+                                } else if (peerId != null && !peerId.equals(handshakePeerId)) {
+                                    // Rail acceptance can precede publication of the authenticated peer ID.
+                                    contractEngine.setPeerQuickPaths(false, peerId, null);
+                                    handshakePeerId = peerId;
+                                }
+                            }
+                        }
+
                         @Override
                         public void onBindFailed(int failedPort) {
                             CountDownLatch latch = activeServerBoundLatch;
@@ -870,6 +887,7 @@ public class HfxEngineController implements AutoCloseable {
                         @Override
                         public void onRailAccepted(String name, int railId, int streamIndex, int streamCount) {
                             if (sessionSeq.get() != mySessionId) return;
+                            ensureHandshakeSessionStarted();
                             if (state == SessionState.DISCOVERING) {
                                 transitionIfCurrent(mySessionId, SessionState.CONNECTING, "Client handshake in progress");
                             }
@@ -889,6 +907,7 @@ public class HfxEngineController implements AutoCloseable {
                                                    String reasonCode,
                                                    String detail) {
                             if (sessionSeq.get() != mySessionId) return;
+                            ensureHandshakeSessionStarted();
                             IpcDtos.RailStatusInfo info = new IpcDtos.RailStatusInfo();
                             info.railId = railId;
                             info.name = name;
@@ -926,10 +945,10 @@ public class HfxEngineController implements AutoCloseable {
                         @Override
                         public void onConnectSuccess() {
                             if (sessionSeq.get() != mySessionId) return;
+                            ensureHandshakeSessionStarted();
                             handshakeOk.set(true);
                             remoteHomeDir = boundServer.getRemoteHomeDir() != null ? boundServer.getRemoteHomeDir() : "/";
                             remoteFileSystem = boundServer.getRemoteFileSystem();
-                            contractEngine.startNewSession(boundServer.getConnectedClientId());
                             peerQuickPathsLoadedSessionId = null;
                             List<IpcDtos.RailStatusInfo> connectedRails = boundServer.getRailStatusInfos("CONNECTED", udcSpeed);
                             List<IpcDtos.RailStatusInfo> activeConnectedOnly = new ArrayList<>();
@@ -958,6 +977,11 @@ public class HfxEngineController implements AutoCloseable {
                                 e.getMessage() != null ? e.getMessage() : e.toString()));
             }
         } finally {
+            synchronized (lifecycleLock) {
+                if (!handshakeOk.get() && handshakeSessionStarted.get() && sessionSeq.get() == mySessionId) {
+                    contractEngine.clearSession();
+                }
+            }
             cleanupSessionIfCurrent(mySessionId, server);
         }
     }

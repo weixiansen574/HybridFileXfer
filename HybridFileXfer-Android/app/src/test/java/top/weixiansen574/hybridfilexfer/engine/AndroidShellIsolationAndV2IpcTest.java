@@ -263,6 +263,16 @@ public class AndroidShellIsolationAndV2IpcTest {
             assertEquals(1, connections.get());
             assertEquals(1, degradations.size());
             JsonObject event = IpcJson.toJsonObject(degradations.get(0));
+            assertNotNull("Degraded event must identify its session", event.get("sessionId"));
+            assertFalse("Degraded sessionId must not be null", event.get("sessionId").isJsonNull());
+            String sessionId = event.get("sessionId").getAsString();
+            assertFalse("Degraded sessionId must not be empty", sessionId.trim().isEmpty());
+            JsonObject snapshot = result(c, "engine.get_snapshot", "{}");
+            assertEquals("CONNECTED", snapshot.get("state").getAsString());
+            assertEquals(sessionId, snapshot.get("sessionId").getAsString());
+            assertNotNull("Connected snapshot must retain degradedReason", snapshot.get("degradedReason"));
+            assertFalse("Connected degradedReason must not be null", snapshot.get("degradedReason").isJsonNull());
+            assertEquals(event.get("reasonCode").getAsString(), snapshot.get("degradedReason").getAsString());
             assertTrue(event.get("controlSessionAlive").getAsBoolean());
             assertTrue(event.toString().contains("ADB_DEVICE_UNAVAILABLE"));
             assertTrue(event.toString().contains("USB_ADB"));

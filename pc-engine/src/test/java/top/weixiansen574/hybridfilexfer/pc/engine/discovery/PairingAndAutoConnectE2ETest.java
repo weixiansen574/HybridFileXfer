@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -62,6 +63,7 @@ import top.weixiansen574.hybridfilexfer.pc.engine.PcEngineRuntime;
 import top.weixiansen574.hybridfilexfer.pc.engine.adb.AdbManager;
 import top.weixiansen574.hybridfilexfer.pc.engine.ipc.JsonRpcDispatcher;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -513,6 +515,7 @@ public class PairingAndAutoConnectE2ETest {
             assertEquals("Must match wired phone serial by model PJZ110", "3B15B100P8E00000", forwardedSerial.get());
             assertEquals(Arrays.asList("rndis0", "wlan0", ProtocolConstants.USB_ADB_RAIL_NAME),
                     mobile.server.getDistinctRailNames());
+            assertBidirectionalTransfers(pc);
 
             pc.disconnect();
             assertEquals("Disconnect must clean up lazily created adb forward", 1, forwardRemoveCount.get());
@@ -535,6 +538,7 @@ public class PairingAndAutoConnectE2ETest {
             assertEquals(2, forwardAddCount.get());
             assertEquals(Arrays.asList("rndis0", "wlan0", ProtocolConstants.USB_ADB_RAIL_NAME),
                     mobile2.server.getDistinctRailNames());
+            assertBidirectionalTransfers(pc2);
 
             pc2.disconnect();
             assertEquals(2, forwardRemoveCount.get());
@@ -620,10 +624,69 @@ public class PairingAndAutoConnectE2ETest {
             assertEquals("ADB_DEVICE_UNAVAILABLE", degradedEvents.get(0).reasonCode);
             assertEquals(Boolean.TRUE, degradedEvents.get(0).controlSessionAlive);
             assertEquals(Arrays.asList("rndis0", "wlan0"), mobile.server.getDistinctRailNames());
+            assertBidirectionalTransfers(pc);
 
             // Also verify MdnsManager ranks real IP ahead of loopback 127.0.0.1
             List<String> ranked = pc.getMdnsManager().rankPeerIps(Arrays.asList("127.0.0.1", "10.94.81.247"));
             assertEquals("10.94.81.247", ranked.get(0));
+        }
+    }
+
+    private void assertBidirectionalTransfers(PcEngineRuntime pc) throws Exception {
+        Path pcSource = tempFolder.newFolder().toPath();
+        Path phoneFiles = tempFolder.newFolder().toPath();
+        Path pcDownloads = tempFolder.newFolder().toPath();
+        byte[] uploadBytes = new byte[768 * 1024 + 137];
+        byte[] downloadBytes = new byte[640 * 1024 + 251];
+        new java.util.Random(5740L).nextBytes(uploadBytes);
+        new java.util.Random(5741L).nextBytes(downloadBytes);
+        Path uploadSource = Files.write(pcSource.resolve("pc-upload.bin"), uploadBytes);
+        Path downloadSource = Files.write(phoneFiles.resolve("phone-download.bin"), downloadBytes);
+
+        assertTransfer(pc, "upload", uploadSource, phoneFiles, uploadBytes);
+        assertTransfer(pc, "download", downloadSource, pcDownloads, downloadBytes);
+    }
+
+    private static void assertTransfer(PcEngineRuntime pc, String direction, Path source,
+                                       Path destinationDir, byte[] expectedBytes) throws Exception {
+        CountDownLatch terminal = new CountDownLatch(1);
+        CountDownLatch connected = new CountDownLatch(1);
+        AtomicReference<IpcPayloads.TransferCompletedPayload> completion = new AtomicReference<>();
+        AtomicReference<String> failure = new AtomicReference<>();
+        PcEngineRuntime.EventListener listener = (event, payload) -> {
+            if (IpcEvents.TRANSFER_COMPLETED.equals(event)) {
+                completion.set((IpcPayloads.TransferCompletedPayload) payload);
+                terminal.countDown();
+            } else if (IpcEvents.TRANSFER_ERROR.equals(event)) {
+                failure.set(((IpcPayloads.TransferCompletedPayload) payload).error);
+                terminal.countDown();
+            } else if (IpcEvents.SESSION_STATE_CHANGED.equals(event)
+                    && ((IpcPayloads.SessionStateChangedPayload) payload).current == SessionState.CONNECTED) {
+                connected.countDown();
+            }
+        };
+        pc.addEventListener(listener);
+        try {
+            IpcPayloads.TransferStartParams params = new IpcPayloads.TransferStartParams();
+            params.direction = direction;
+            params.files = Collections.singletonList(source.toAbsolutePath().toString());
+            params.srcDir = source.getParent().toAbsolutePath().toString();
+            params.dstDir = destinationDir.toAbsolutePath().toString();
+            assertTrue(direction + " must start on the paired session", pc.startTransfer(params).ok);
+            assertTrue(direction + " must finish", terminal.await(15, TimeUnit.SECONDS));
+            assertNotNull(direction + " must complete successfully; error=" + failure.get(), completion.get());
+            assertEquals(direction, completion.get().direction);
+            assertEquals(direction + " completed byte count", expectedBytes.length, completion.get().totalBytes);
+            assertTrue(direction + " must return to CONNECTED", connected.await(5, TimeUnit.SECONDS));
+            assertEquals(SessionState.CONNECTED, pc.getState());
+            Path destination = destinationDir.resolve(source.getFileName());
+            assertTrue(direction + " destination must exist", Files.isRegularFile(destination));
+            assertEquals(direction + " exact file length", expectedBytes.length, Files.size(destination));
+            assertArrayEquals(direction + " SHA-256 must match",
+                    MessageDigest.getInstance("SHA-256").digest(expectedBytes),
+                    MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(destination)));
+        } finally {
+            pc.removeEventListener(listener);
         }
     }
 
