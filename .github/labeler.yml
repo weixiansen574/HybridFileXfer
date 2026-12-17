@@ -70,10 +70,14 @@
   - changed-files:
       - any-glob-to-any-file:
           - "build.gradle"
+          - "build.gradle.kts"
           - "settings.gradle"
+          - "settings.gradle.kts"
           - "gradle.properties"
           - "gradle/**"
           - "**/build.gradle"
+          - "**/build.gradle.kts"
+          - "third_party/**"
           - "HybridFileXferLauncher/*.csproj"
           - "HybridFileXferLauncher/NuGet.config"
 

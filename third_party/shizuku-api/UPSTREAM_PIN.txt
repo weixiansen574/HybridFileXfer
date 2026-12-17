@@ -1,0 +1,6 @@
+Upstream-Repository: https://github.com/XiaoTong6666/Shizuku-API
+Upstream-Commit: 05d342a5edb1558d5cb1108d581bf0edd4718302
+Upstream-Version: 13.1.6 (from XiaoTong6666/Sui Shizuku-API fork)
+License: MIT (see LICENSE in this directory)
+Included-Modules: aidl, shared, api, provider
+Excluded-Modules: rish, demo, demo-hidden-api-stub, server-shared, shared/src/main/java/rikka/sui/util (stripped GPL-3.0 utility copies from commit 26c1fa4ccd0f; restored original MIT protocol constants in api/src/main/java/rikka/sui/Sui.java; ZERO XiaoTong6666/Sui GPL-3.0 code)

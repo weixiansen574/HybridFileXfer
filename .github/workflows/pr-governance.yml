@@ -24,7 +24,7 @@ jobs:
       pull-requests: read
     steps:
       - name: Enforce Conventional Commits PR Title
-        uses: amannn/action-semantic-pull-request@v6
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -73,7 +73,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Apply Module & Area Labels by Changed Paths
-        uses: actions/labeler@v6
+        uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d # v6
         with:
           configuration-path: .github/labeler.yml
           sync-labels: true
@@ -85,11 +85,11 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Analyze Touched Module Boundaries
         id: boundary
-        uses: dorny/paths-filter@v4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
             core:
@@ -114,8 +114,11 @@ jobs:
             ci_build:
               - '.github/**'
               - 'build.gradle'
+              - 'build.gradle.kts'
               - 'settings.gradle'
+              - 'settings.gradle.kts'
               - 'gradle/**'
+              - 'third_party/**'
 
       - name: Publish Module Coupling Visibility Summary
         shell: bash

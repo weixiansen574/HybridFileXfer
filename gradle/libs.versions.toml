@@ -1,0 +1,56 @@
+[versions]
+agp = "9.5.3"
+shadow = "9.6.1"
+
+compileSdk = "36"
+minSdk = "24"
+targetSdk = "34"
+ndk = "27.3.13750724"
+cmake = "3.22.1"
+
+gson = "2.11.0"
+jetbrains-annotations = "24.1.0"
+zxing-core = "3.5.3"
+jmdns = "3.5.9"
+slf4j = "2.0.7"
+junit = "4.13.2"
+
+androidx-annotation = "1.9.1"
+androidx-core = "1.16.0"
+material = "1.12.0"
+constraintlayout = "2.2.0"
+appcompat = "1.7.0"
+androidx-test-junit = "1.2.1"
+espresso-core = "3.6.1"
+fastscroll = "2.1.0"
+camerax = "1.7.0"
+libsu = "6.0.0"
+
+[libraries]
+gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
+jetbrains-annotations = { group = "org.jetbrains", name = "annotations", version.ref = "jetbrains-annotations" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing-core" }
+jmdns = { group = "org.jmdns", name = "jmdns", version.ref = "jmdns" }
+slf4j-api = { group = "org.slf4j", name = "slf4j-api", version.ref = "slf4j" }
+slf4j-simple = { group = "org.slf4j", name = "slf4j-simple", version.ref = "slf4j" }
+junit = { group = "junit", name = "junit", version.ref = "junit" }
+
+androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "androidx-annotation" }
+androidx-core = { group = "androidx.core", name = "core", version.ref = "androidx-core" }
+material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+constraintlayout = { group = "androidx.constraintlayout", name = "constraintlayout", version.ref = "constraintlayout" }
+appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+androidx-test-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidx-test-junit" }
+espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espresso-core" }
+fastscroll = { group = "io.github.l4digital", name = "fastscroll", version.ref = "fastscroll" }
+camerax-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+camerax-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+camerax-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+camerax-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
+libsu-core = { group = "com.github.topjohnwu.libsu", name = "core", version.ref = "libsu" }
+libsu-service = { group = "com.github.topjohnwu.libsu", name = "service", version.ref = "libsu" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }

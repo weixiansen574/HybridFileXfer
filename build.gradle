@@ -1,9 +1,0 @@
-plugins {
-    id 'com.android.application' version '8.5.2' apply false
-    id 'com.gradleup.shadow' version '8.3.5' apply false
-}
-
-allprojects {
-    group = 'top.weixiansen574.hybridfilexfer'
-    version = '4.0.0-SNAPSHOT'
-}

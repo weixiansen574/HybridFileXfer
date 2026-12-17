@@ -30,12 +30,12 @@ jobs:
     steps:
       - name: Checkout
         if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Detect Changed Module Paths
         if: ${{ github.event_name == 'pull_request' }}
         id: filter
-        uses: dorny/paths-filter@v4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
             core:
@@ -46,6 +46,7 @@ jobs:
               - 'pc-shell/**'
             android:
               - 'HybridFileXfer-Android/**'
+              - 'third_party/shizuku-api/**'
             launcher:
               - 'HybridFileXferLauncher/**'
             scripts:
@@ -53,7 +54,9 @@ jobs:
               - 'script/**'
             build_root:
               - 'build.gradle'
+              - 'build.gradle.kts'
               - 'settings.gradle'
+              - 'settings.gradle.kts'
               - 'gradle.properties'
               - 'gradle/**'
               - 'gradlew'
@@ -150,12 +153,12 @@ jobs:
       pull-requests: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
       - name: Validate Gradle Wrapper Checksum
-        uses: gradle/actions/wrapper-validation@v6
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
       - name: Lint GitHub Workflows (actionlint v1.7.12 + shellcheck)
         shell: bash
@@ -185,7 +188,7 @@ jobs:
           "${LINT_VENV}/bin/yamllint" -c .yamllint.yml .github .yamllint.yml .markdownlint-cli2.yaml
 
       - name: Lint Markdown Docs (markdownlint-cli2)
-        uses: DavidAnson/markdownlint-cli2-action@v25
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25
         with:
           globs: '**/*.md'
 
@@ -202,10 +205,11 @@ jobs:
           else
             python3 .github/scripts/check_format_and_governance.py
           fi
+          python3 scripts/verify_m0a_licenses.py
 
       - name: Dependency Vulnerability Review (PR Only)
         if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/dependency-review-action@v5
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
 
@@ -220,24 +224,24 @@ jobs:
         module: ${{ fromJson(needs.changes.outputs.gradle_modules) }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           cache-provider: basic
 
       - name: Setup Android SDK & NDK
         if: ${{ matrix.module == 'android' }}
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: 'platform-tools cmake;3.22.1 ndk;26.1.10909125'
+          packages: 'platform-tools build-tools;35.0.1 cmake;3.22.1 ndk;27.3.13750724'
 
       - name: Build & Unit Test Module (${{ matrix.module }})
         shell: bash
@@ -258,6 +262,7 @@ jobs:
               ;;
             android)
               ./gradlew :android:testDebugUnitTest :android:assembleDebug --no-daemon
+              python3 scripts/verify_apk_16kb.py HybridFileXfer-Android/app/build/outputs/apk/debug/android-debug.apk --expected-target-sdk 34
               ;;
             *)
               echo "::error::Unknown module: ${MODULE}"
@@ -267,7 +272,7 @@ jobs:
 
       - name: Upload Module Test Reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-reports-${{ matrix.module }}
           path: |
@@ -280,7 +285,7 @@ jobs:
 
       - name: Upload PC Engine JAR
         if: ${{ success() && matrix.module == 'pc-engine' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: hfx-engine-jar
           path: pc-engine/build/libs/hfx-engine-*.jar
@@ -288,7 +293,7 @@ jobs:
 
       - name: Upload PC Shell JAR
         if: ${{ success() && matrix.module == 'pc-shell' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: hfx-shell-jar
           path: pc-shell/build/libs/hfx-shell-*.jar
@@ -296,7 +301,7 @@ jobs:
 
       - name: Upload Debug APK
         if: ${{ success() && matrix.module == 'android' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: debug-apk
           path: HybridFileXfer-Android/app/build/outputs/apk/debug/*.apk
@@ -309,21 +314,21 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           cache-provider: basic
 
       - name: Setup .NET 8
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '8.0.x'
 
@@ -369,7 +374,7 @@ jobs:
 
       - name: Upload Win11 Launcher Artifact
         if: success()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: win11-launcher-release
           path: HybridFileXferLauncher/bin/Release/net8.0-windows10.0.19041.0/**

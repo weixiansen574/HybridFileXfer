@@ -44,7 +44,7 @@ jobs:
       is_draft: ${{ steps.meta.outputs.is_draft }}
     steps:
       - name: Checkout Clean Source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Resolve & Validate Release Metadata
         id: meta
@@ -99,29 +99,30 @@ jobs:
           echo "Release metadata resolved: tag=${version_tag}, prerelease=${is_prerelease}, dry_run=${is_dry_run}, draft=${is_draft}"
 
       - name: Validate Gradle Wrapper Checksum
-        uses: gradle/actions/wrapper-validation@v6
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
       - name: Static Supply-Chain, Format & Architecture Red-Line Audit
         shell: bash
         run: |
           set -euo pipefail
           python3 .github/scripts/check_format_and_governance.py
+          python3 scripts/verify_m0a_licenses.py
 
       - name: Setup Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           cache-provider: basic
 
       - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: 'platform-tools cmake;3.22.1 ndk;26.1.10909125'
+          packages: 'platform-tools build-tools;35.0.1 cmake;3.22.1 ndk;27.3.13750724'
 
       - name: Full Clean Build & All Unit Tests (Linux)
         shell: bash
@@ -129,27 +130,28 @@ jobs:
           set -euo pipefail
           chmod +x ./gradlew
           ./gradlew clean :core:test :pc-engine:test :pc-engine:shadowJar :pc-shell:test :pc-shell:shadowJar :android:testDebugUnitTest :android:assembleDebug --no-daemon
+          python3 scripts/verify_apk_16kb.py HybridFileXfer-Android/app/build/outputs/apk/debug/android-debug.apk --expected-target-sdk 34
 
   verify-gate-windows:
     name: Release Gate / Windows Full Clean Verify
     runs-on: windows-latest
     steps:
       - name: Checkout Clean Source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           cache-provider: basic
 
       - name: Setup .NET 8
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '8.0.x'
 
@@ -175,7 +177,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage Verified Win11 Launcher Binaries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: verified-win11-launcher
           path: HybridFileXferLauncher/bin/Release/net8.0-windows10.0.19041.0/**
@@ -206,26 +208,26 @@ jobs:
       contents: write
     steps:
       - name: Checkout Clean Source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Java 21
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
         with:
           cache-provider: basic
 
       - name: Setup Android SDK, Build-Tools & NDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: 'platform-tools build-tools;34.0.0 cmake;3.22.1 ndk;26.1.10909125'
+          packages: 'platform-tools build-tools;35.0.1 cmake;3.22.1 ndk;27.3.13750724'
 
       - name: Download Verified Win11 Launcher Binaries
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: verified-win11-launcher
           path: staging/launcher
@@ -286,7 +288,7 @@ jobs:
             chmod 600 "${KS_PASS_FILE}" "${KEY_PASS_FILE}"
 
             BUILD_TOOLS_DIR=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
-            "${BUILD_TOOLS_DIR}/zipalign" -v -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+            "${BUILD_TOOLS_DIR}/zipalign" -P 16 -v 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
             "${BUILD_TOOLS_DIR}/apksigner" sign \
               --ks "${KEYSTORE_FILE}" \
               --ks-pass "file:${KS_PASS_FILE}" \
@@ -315,6 +317,8 @@ jobs:
             cp "${DEBUG_APK}" "${OUT_APK}"
             echo "apk_signing_mode=debug-preview" >> "${GITHUB_OUTPUT}"
           fi
+
+          python3 scripts/verify_apk_16kb.py "${OUT_APK}" --expected-target-sdk 34
 
       - name: Package PC Win-x64 Archive & Generate SHA256SUMS.txt
         shell: bash
@@ -512,7 +516,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload Clean-Room Release Bundle Artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-bundle-${{ needs.verify-gate.outputs.version_tag }}
           path: release-dist/*
@@ -520,7 +524,7 @@ jobs:
 
       - name: Publish Controlled GitHub Release (Draft by Default)
         if: ${{ needs.verify-gate.outputs.is_dry_run != 'true' }}
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           tag_name: ${{ needs.verify-gate.outputs.version_tag }}
           name: HFX-Revived ${{ needs.verify-gate.outputs.version_tag }}

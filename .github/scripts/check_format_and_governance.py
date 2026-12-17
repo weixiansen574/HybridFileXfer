@@ -201,16 +201,24 @@ def check_repo_hygiene_and_decoupling() -> None:
         if f.endswith(".jar") and f != "gradle/wrapper/gradle-wrapper.jar":
             fail(f"Unauthorized JAR tracked outside gradle-wrapper: {f}")
 
-    # Gradle module dependency direction guard
-    core_gradle = (REPO_ROOT / "core/build.gradle").read_text(encoding="utf-8")
+    # Gradle module dependency direction guard (supports Kotlin DSL .gradle.kts and legacy .gradle)
+    def read_build_script(mod_dir: str) -> str:
+        for name in ("build.gradle.kts", "build.gradle"):
+            candidate = REPO_ROOT / mod_dir / name
+            if candidate.is_file():
+                return candidate.read_text(encoding="utf-8")
+        fail(f"Missing Gradle build script under {mod_dir}/")
+        return ""
+
+    core_gradle = read_build_script("core")
     if re.search(r"project\(['\"]:(pc-engine|pc-shell|android)['\"]\)", core_gradle):
         fail("Decoupling violation: :core must not depend on :pc-engine, :pc-shell, or :android")
 
-    pc_engine_gradle = (REPO_ROOT / "pc-engine/build.gradle").read_text(encoding="utf-8")
+    pc_engine_gradle = read_build_script("pc-engine")
     if re.search(r"project\(['\"]:(pc-shell|android)['\"]\)", pc_engine_gradle):
         fail("Decoupling violation: :pc-engine must not depend on :pc-shell or :android")
 
-    android_gradle = (REPO_ROOT / "HybridFileXfer-Android/app/build.gradle").read_text(encoding="utf-8")
+    android_gradle = read_build_script("HybridFileXfer-Android/app")
     if re.search(r"project\(['\"]:(pc-engine|pc-shell)['\"]\)", android_gradle):
         fail("Decoupling violation: :android must not depend on :pc-engine or :pc-shell")
 
@@ -374,6 +382,8 @@ def check_pr_diff_ratchet(base_ref: str) -> None:
 
     checked = 0
     for rel_path in changed:
+        if rel_path.startswith("third_party/"):
+            continue
         p = REPO_ROOT / rel_path
         if not p.is_file():
             continue
@@ -381,7 +391,7 @@ def check_pr_diff_ratchet(base_ref: str) -> None:
         if suffix == ".java":
             checked += 1
             check_java_file_format(p, check_star_imports=True)
-        elif suffix in (".gradle", ".aidl", ".cpp", ".c", ".h", ".hpp", ".sh"):
+        elif suffix in (".gradle", ".kts", ".toml", ".aidl", ".cpp", ".c", ".h", ".hpp", ".sh"):
             checked += 1
             raw = p.read_bytes()
             if raw.startswith(b"\xef\xbb\xbf"):
