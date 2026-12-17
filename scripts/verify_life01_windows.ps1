@@ -104,10 +104,18 @@ function Assert-JarHeld([string]$Jar) {
     throw 'Readiness did not leave the temporary JAR locked by the JVM'
 }
 
-function Assert-PortFree([int]$Port) {
-    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, $Port)
-    $listener.ExclusiveAddressUse = $true
-    try { $listener.Start() } finally { $listener.Stop() }
+function Assert-PortFree([int]$Port, [Diagnostics.Stopwatch]$Timer) {
+    $lastException = $null
+    while ($Timer.ElapsedMilliseconds -lt 5000) {
+        $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, $Port)
+        $listener.ExclusiveAddressUse = $true
+        try { $listener.Start(); return }
+        catch [Net.Sockets.SocketException] { $lastException = $_.Exception }
+        finally { $listener.Stop() }
+        $remaining = 5000 - $Timer.ElapsedMilliseconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(25, $remaining)) }
+    }
+    throw "Port $Port rebind exceeded 5000ms total budget at $($Timer.ElapsedMilliseconds)ms; last exception: $lastException"
 }
 
 function Get-OwnedTree([int]$RootId) {
@@ -147,14 +155,30 @@ function Assert-Released($Process, $Tree, [int[]]$Ports, [string]$Jar,
         if ($Timer.ElapsedMilliseconds -ge 5000) { throw 'Residual process tree exceeded 5000ms' }
         Start-Sleep -Milliseconds 10
     } while ($true)
-    foreach ($port in $Ports) { Assert-PortFree $port }
-    $handle = [IO.File]::Open($Jar, 'Open', 'ReadWrite', 'None')
-    $handle.Dispose()
+    foreach ($port in $Ports) { Assert-PortFree $port $Timer }
+    $lastException = $null
+    $unlocked = $false
+    while ($Timer.ElapsedMilliseconds -lt 5000) {
+        $handle = $null
+        try {
+            $handle = [IO.File]::Open($Jar, 'Open', 'ReadWrite', 'None')
+            $unlocked = $true
+            break
+        } catch [IO.IOException] { $lastException = $_.Exception }
+        finally { if ($null -ne $handle) { $handle.Dispose() } }
+        $remaining = 5000 - $Timer.ElapsedMilliseconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(25, $remaining)) }
+    }
+    if (-not $unlocked -or $Timer.ElapsedMilliseconds -ge 5000) {
+        throw "JAR '$Jar' unlock exceeded 5000ms total budget at $($Timer.ElapsedMilliseconds)ms; last exception: $lastException"
+    }
     $renamed = "$Jar.released"
     [IO.File]::Move($Jar, $renamed)
     [IO.File]::Delete($renamed)
     Assert-Survivors
-    if ($Timer.ElapsedMilliseconds -gt 5000) { throw 'Resource release exceeded 5000ms total budget' }
+    if ($Timer.ElapsedMilliseconds -gt 5000) {
+        throw "Resource release for ports [$($Ports -join ', ')] / JAR '$Jar' exceeded 5000ms total budget at $($Timer.ElapsedMilliseconds)ms; last exception: $lastException"
+    }
     Write-Host "[PASS] zero residual / exclusive port rebind / JAR unlock-rename-delete: $($Timer.ElapsedMilliseconds)ms"
 }
 
