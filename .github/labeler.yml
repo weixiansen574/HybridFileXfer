@@ -1,0 +1,88 @@
+# Auto-labeling configuration for actions/labeler@v6
+# Keeps decoupled module touchpoints visible directly in the GitHub PR list.
+
+"module:core":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "core/**"
+
+"module:pc-engine":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "pc-engine/**"
+
+"module:pc-shell":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "pc-shell/**"
+
+"module:android-engine":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/engine/**"
+          - "HybridFileXfer-Android/app/src/test/java/top/weixiansen574/hybridfilexfer/engine/**"
+
+"module:android-ui":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "HybridFileXfer-Android/app/src/main/res/**"
+          - "HybridFileXfer-Android/app/src/main/AndroidManifest.xml"
+          - "HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/*.java"
+          - "HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/listadapter/**"
+          - "HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/tasks/**"
+          - "HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/bean/**"
+          - "HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/droidcore/**"
+
+"module:launcher":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "HybridFileXferLauncher/**"
+
+"area:ipc-contract":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "core/src/main/java/top/weixiansen574/hybridfilexfer/core/ipc/**"
+          - "core/src/main/java/top/weixiansen574/hybridfilexfer/core/protocol/**"
+          - "HybridFileXfer-Android/app/src/main/aidl/**"
+
+"area:native-jni":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "HybridFileXfer-Android/app/src/main/cpp/**"
+
+"area:scripts":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "scripts/**"
+          - "script/**"
+
+"ci/cd":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - ".editorconfig"
+          - ".gitattributes"
+          - ".yamllint.yml"
+          - ".markdownlint-cli2.yaml"
+          - "config/**"
+
+"area:deps":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "build.gradle"
+          - "settings.gradle"
+          - "gradle.properties"
+          - "gradle/**"
+          - "**/build.gradle"
+          - "HybridFileXferLauncher/*.csproj"
+          - "HybridFileXferLauncher/NuGet.config"
+
+"documentation":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.md"
+          - "docs/**"
+          - "AGENTS.md"
+          - ".antigravity/**"
+          - "CONTRIBUTING.md"
+          - "LICENSE.txt"

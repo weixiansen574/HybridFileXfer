@@ -1,0 +1,39 @@
+# GitHub Auto-Generated Release Notes categorization
+# Appended automatically beneath the rendered template in `.github/RELEASE_TEMPLATES/`
+# by `softprops/action-gh-release@v3` (`generate_release_notes: true`).
+
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot
+  categories:
+    - title: "Breaking Changes & Protocol / IPC Migrations"
+      labels:
+        - "breaking-change"
+        - "area:ipc-contract"
+    - title: "Core Transport Engine (:core)"
+      labels:
+        - "module:core"
+    - title: "PC Engine, CLI Shell & Win11 Launcher"
+      labels:
+        - "module:pc-engine"
+        - "module:pc-shell"
+        - "module:launcher"
+    - title: "Android Engine, Native JNI & UI"
+      labels:
+        - "module:android-engine"
+        - "module:android-ui"
+        - "area:native-jni"
+    - title: "Scripts, CI/CD & Dependencies"
+      labels:
+        - "area:scripts"
+        - "ci/cd"
+        - "area:deps"
+    - title: "Documentation"
+      labels:
+        - "documentation"
+    - title: "Other Changes"
+      labels:
+        - "*"

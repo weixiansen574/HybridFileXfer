@@ -1,0 +1,441 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  changes:
+    name: CI / Detect Module Changes
+    runs-on: ubuntu-latest
+    outputs:
+      is_full: ${{ steps.scope.outputs.is_full }}
+      run_core: ${{ steps.scope.outputs.run_core }}
+      run_pc_engine: ${{ steps.scope.outputs.run_pc_engine }}
+      run_pc_shell: ${{ steps.scope.outputs.run_pc_shell }}
+      run_android: ${{ steps.scope.outputs.run_android }}
+      run_windows: ${{ steps.scope.outputs.run_windows }}
+      has_gradle_modules: ${{ steps.scope.outputs.has_gradle_modules }}
+      gradle_modules: ${{ steps.scope.outputs.gradle_modules }}
+    steps:
+      - name: Checkout
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@v7
+
+      - name: Detect Changed Module Paths
+        if: ${{ github.event_name == 'pull_request' }}
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            core:
+              - 'core/**'
+            pc_engine:
+              - 'pc-engine/**'
+            pc_shell:
+              - 'pc-shell/**'
+            android:
+              - 'HybridFileXfer-Android/**'
+            launcher:
+              - 'HybridFileXferLauncher/**'
+            scripts:
+              - 'scripts/**'
+              - 'script/**'
+            build_root:
+              - 'build.gradle'
+              - 'settings.gradle'
+              - 'gradle.properties'
+              - 'gradle/**'
+              - 'gradlew'
+              - 'gradlew.bat'
+            workflows:
+              - '.github/workflows/ci.yml'
+
+      - name: Compute Transitive Module Impact Matrix
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHG_CORE: ${{ steps.filter.outputs.core || 'false' }}
+          CHG_PC_ENGINE: ${{ steps.filter.outputs.pc_engine || 'false' }}
+          CHG_PC_SHELL: ${{ steps.filter.outputs.pc_shell || 'false' }}
+          CHG_ANDROID: ${{ steps.filter.outputs.android || 'false' }}
+          CHG_LAUNCHER: ${{ steps.filter.outputs.launcher || 'false' }}
+          CHG_SCRIPTS: ${{ steps.filter.outputs.scripts || 'false' }}
+          CHG_BUILD_ROOT: ${{ steps.filter.outputs.build_root || 'false' }}
+          CHG_WORKFLOWS: ${{ steps.filter.outputs.workflows || 'false' }}
+        run: |
+          set -euo pipefail
+
+          is_full=false
+          if [[ "${EVENT_NAME}" != "pull_request" || "${CHG_BUILD_ROOT}" == "true" || "${CHG_WORKFLOWS}" == "true" ]]; then
+            is_full=true
+          fi
+
+          run_core=false
+          run_pc_engine=false
+          run_pc_shell=false
+          run_android=false
+          run_windows=false
+
+          if [[ "${is_full}" == "true" || "${CHG_CORE}" == "true" ]]; then
+            run_core=true
+          fi
+          if [[ "${is_full}" == "true" || "${CHG_CORE}" == "true" || "${CHG_PC_ENGINE}" == "true" ]]; then
+            run_pc_engine=true
+          fi
+          if [[ "${is_full}" == "true" || "${CHG_CORE}" == "true" || "${CHG_PC_ENGINE}" == "true" || "${CHG_PC_SHELL}" == "true" ]]; then
+            run_pc_shell=true
+          fi
+          if [[ "${is_full}" == "true" || "${CHG_CORE}" == "true" || "${CHG_ANDROID}" == "true" ]]; then
+            run_android=true
+          fi
+          if [[ "${is_full}" == "true" || "${CHG_CORE}" == "true" || "${CHG_PC_ENGINE}" == "true" || "${CHG_PC_SHELL}" == "true" || "${CHG_LAUNCHER}" == "true" || "${CHG_SCRIPTS}" == "true" ]]; then
+            run_windows=true
+          fi
+
+          modules=()
+          [[ "${run_core}" == "true" ]] && modules+=("\"core\"")
+          [[ "${run_pc_engine}" == "true" ]] && modules+=("\"pc-engine\"")
+          [[ "${run_pc_shell}" == "true" ]] && modules+=("\"pc-shell\"")
+          [[ "${run_android}" == "true" ]] && modules+=("\"android\"")
+
+          if [[ ${#modules[@]} -gt 0 ]]; then
+            has_gradle_modules=true
+            gradle_modules="[$(IFS=,; echo "${modules[*]}")]"
+          else
+            has_gradle_modules=false
+            gradle_modules="[]"
+          fi
+
+          {
+            echo "is_full=${is_full}"
+            echo "run_core=${run_core}"
+            echo "run_pc_engine=${run_pc_engine}"
+            echo "run_pc_shell=${run_pc_shell}"
+            echo "run_android=${run_android}"
+            echo "run_windows=${run_windows}"
+            echo "has_gradle_modules=${has_gradle_modules}"
+            echo "gradle_modules=${gradle_modules}"
+          } >> "${GITHUB_OUTPUT}"
+
+          {
+            echo "### CI Module Impact Plan"
+            echo ""
+            echo "| Module / Track | Scheduled |"
+            echo "|---|---|"
+            echo "| Full Matrix Trigger | \`${is_full}\` |"
+            echo "| \`:core\` | \`${run_core}\` |"
+            echo "| \`:pc-engine\` | \`${run_pc_engine}\` |"
+            echo "| \`:pc-shell\` | \`${run_pc_shell}\` |"
+            echo "| \`:android\` | \`${run_android}\` |"
+            echo "| Windows Engine + Launcher | \`${run_windows}\` |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  lint-and-audit:
+    name: CI / Lint & Security Audit
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Validate Gradle Wrapper Checksum
+        uses: gradle/actions/wrapper-validation@v6
+
+      - name: Lint GitHub Workflows (actionlint v1.7.12 + shellcheck)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ACTIONLINT_VER="1.7.12"
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          WORK_DIR="${RUNNER_TEMP}/actionlint"
+          mkdir -p "${WORK_DIR}"
+
+          curl -fsSL \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" \
+            -o "${WORK_DIR}/actionlint.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${WORK_DIR}/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "${WORK_DIR}/actionlint.tar.gz" -C "${WORK_DIR}" actionlint
+          "${WORK_DIR}/actionlint" -color
+
+      - name: Lint YAML Format (yamllint)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          LINT_VENV="${RUNNER_TEMP}/lint-venv"
+          python3 -m venv "${LINT_VENV}"
+          "${LINT_VENV}/bin/pip" install --quiet --no-cache-dir "yamllint>=1.35,<2"
+          "${LINT_VENV}/bin/yamllint" -c .yamllint.yml .github .yamllint.yml .markdownlint-cli2.yaml
+
+      - name: Lint Markdown Docs (markdownlint-cli2)
+        uses: DavidAnson/markdownlint-cli2-action@v25
+        with:
+          globs: '**/*.md'
+
+      - name: Run Unified Format, Decoupling & Template Governance Audit
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${EVENT_NAME}" == "pull_request" && -n "${PR_BASE_SHA}" ]]; then
+            python3 .github/scripts/check_format_and_governance.py --pr-base "${PR_BASE_SHA}"
+          else
+            python3 .github/scripts/check_format_and_governance.py
+          fi
+
+      - name: Dependency Vulnerability Review (PR Only)
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
+
+  module-build-test:
+    name: CI / Module (${{ matrix.module }})
+    needs: [changes]
+    if: ${{ needs.changes.outputs.has_gradle_modules == 'true' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJson(needs.changes.outputs.gradle_modules) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup Android SDK & NDK
+        if: ${{ matrix.module == 'android' }}
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools cmake;3.22.1 ndk;26.1.10909125'
+
+      - name: Build & Unit Test Module (${{ matrix.module }})
+        shell: bash
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          case "${MODULE}" in
+            core)
+              ./gradlew :core:test --no-daemon
+              ;;
+            pc-engine)
+              ./gradlew :pc-engine:test :pc-engine:shadowJar --no-daemon
+              ;;
+            pc-shell)
+              ./gradlew :pc-shell:test :pc-shell:shadowJar --no-daemon
+              ;;
+            android)
+              ./gradlew :android:testDebugUnitTest :android:assembleDebug --no-daemon
+              ;;
+            *)
+              echo "::error::Unknown module: ${MODULE}"
+              exit 1
+              ;;
+          esac
+
+      - name: Upload Module Test Reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-${{ matrix.module }}
+          path: |
+            core/build/test-results/
+            pc-engine/build/test-results/
+            pc-shell/build/test-results/
+            HybridFileXfer-Android/app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload PC Engine JAR
+        if: ${{ success() && matrix.module == 'pc-engine' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hfx-engine-jar
+          path: pc-engine/build/libs/hfx-engine-*.jar
+          retention-days: 14
+
+      - name: Upload PC Shell JAR
+        if: ${{ success() && matrix.module == 'pc-shell' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: hfx-shell-jar
+          path: pc-shell/build/libs/hfx-shell-*.jar
+          retention-days: 14
+
+      - name: Upload Debug APK
+        if: ${{ success() && matrix.module == 'android' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-apk
+          path: HybridFileXfer-Android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+  windows-verify:
+    name: CI / Windows Engine & Launcher Verify
+    needs: [changes]
+    if: ${{ needs.changes.outputs.run_windows == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Test Core, PC Engine & PC Shell on Windows
+        if: ${{ needs.changes.outputs.is_full == 'true' || needs.changes.outputs.run_core == 'true' || needs.changes.outputs.run_pc_engine == 'true' || needs.changes.outputs.run_pc_shell == 'true' }}
+        shell: pwsh
+        run: |
+          .\gradlew.bat :core:test :pc-engine:test :pc-engine:shadowJar :pc-shell:test :pc-shell:shadowJar --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build, Format-Check & Self-Verify Win11 Launcher (0-Warn + Style + Toast XML + Job Object)
+        shell: pwsh
+        run: |
+          dotnet build HybridFileXferLauncher\HybridFileXferLauncher.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format style HybridFileXferLauncher\HybridFileXferLauncher.csproj --verify-no-changes --no-restore --severity warn --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format analyzers HybridFileXferLauncher\HybridFileXferLauncher.csproj --verify-no-changes --no-restore --severity warn --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = ".\HybridFileXferLauncher\bin\Release\net8.0-windows10.0.19041.0\HybridFileXferLauncher.exe"
+          & $exe --verify-toast-xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --verify-job-object
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify PowerShell Scripts AST Syntax (scripts/*.ps1 & .github/scripts/*.ps1)
+        shell: pwsh
+        run: |
+          $files = @(
+            Get-ChildItem -Path scripts -Filter '*.ps1' -File -ErrorAction SilentlyContinue
+            Get-ChildItem -Path .github\scripts -Filter '*.ps1' -File -ErrorAction SilentlyContinue
+          )
+          $files | ForEach-Object {
+            $tokens = $null
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errs)
+            if ($errs.Count -gt 0) {
+              $errs | ForEach-Object { Write-Error "$($_.Extent.File): $($_.Message)" }
+              exit 1
+            }
+            Write-Host "[OK] PowerShell AST valid: $($_.Name)"
+          }
+
+      - name: Upload Win11 Launcher Artifact
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: win11-launcher-release
+          path: HybridFileXferLauncher/bin/Release/net8.0-windows10.0.19041.0/**
+          retention-days: 14
+
+  ci-gate:
+    name: CI / Required Gate
+    needs: [changes, lint-and-audit, module-build-test, windows-verify]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate All Required CI Outcomes
+        shell: bash
+        env:
+          RES_CHANGES: ${{ needs.changes.result }}
+          RES_AUDIT: ${{ needs.lint-and-audit.result }}
+          RES_MODULES: ${{ needs.module-build-test.result }}
+          RES_WINDOWS: ${{ needs.windows-verify.result }}
+          HAS_GRADLE: ${{ needs.changes.outputs.has_gradle_modules || 'true' }}
+          RUN_WINDOWS: ${{ needs.changes.outputs.run_windows || 'true' }}
+        run: |
+          set -euo pipefail
+
+          {
+            echo "### CI Required Gate Summary"
+            echo ""
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| Detect Module Changes | \`${RES_CHANGES}\` |"
+            echo "| Lint & Security Audit | \`${RES_AUDIT}\` |"
+            echo "| Module Build & Test | \`${RES_MODULES}\` (scheduled=\`${HAS_GRADLE}\`) |"
+            echo "| Windows Engine & Launcher Verify | \`${RES_WINDOWS}\` (scheduled=\`${RUN_WINDOWS}\`) |"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          failed=false
+
+          if [[ "${RES_CHANGES}" != "success" ]]; then
+            echo "::error::changes job did not succeed (${RES_CHANGES})."
+            failed=true
+          fi
+
+          if [[ "${RES_AUDIT}" != "success" ]]; then
+            echo "::error::lint-and-audit job did not succeed (${RES_AUDIT})."
+            failed=true
+          fi
+
+          if [[ "${RES_MODULES}" != "success" ]]; then
+            if [[ "${RES_MODULES}" == "skipped" && "${HAS_GRADLE}" == "false" ]]; then
+              echo "module-build-test skipped legitimately (no Gradle modules impacted)."
+            else
+              echo "::error::module-build-test did not pass (${RES_MODULES})."
+              failed=true
+            fi
+          fi
+
+          if [[ "${RES_WINDOWS}" != "success" ]]; then
+            if [[ "${RES_WINDOWS}" == "skipped" && "${RUN_WINDOWS}" == "false" ]]; then
+              echo "windows-verify skipped legitimately (no Windows/PC modules impacted)."
+            else
+              echo "::error::windows-verify did not pass (${RES_WINDOWS})."
+              failed=true
+            fi
+          fi
+
+          if [[ "${failed}" == "true" ]]; then
+            exit 1
+          fi
+
+          echo "All required CI gates passed."

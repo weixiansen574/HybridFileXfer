@@ -1,0 +1,59 @@
+# ==============================================================================
+# HFX-Revived (HybridFileXfer v4+) Root EditorConfig
+# ==============================================================================
+# Unified formatting baseline across Java, Gradle, AIDL, JNI C++, YAML,
+# Markdown, and shell/Windows operational scripts.
+# Note: HybridFileXferLauncher/.editorconfig retains its own `root = true` C#
+# ruleset for .NET 8 WinRT tooling.
+# ==============================================================================
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+insert_final_newline = true
+
+[*.{java,aidl,gradle,cpp,cc,c,h,hpp,xml,pro,properties}]
+indent_style = space
+indent_size = 4
+charset = utf-8
+
+[CMakeLists.txt]
+indent_style = space
+indent_size = 4
+charset = utf-8
+
+[*.{yml,yaml,json,jsonc}]
+indent_style = space
+indent_size = 2
+end_of_line = lf
+charset = utf-8
+
+[*.md]
+charset = utf-8
+indent_style = space
+# Preserve intentional two-space Markdown hard line breaks ("  \n")
+trim_trailing_whitespace = false
+insert_final_newline = true
+
+[{*.sh,gradlew}]
+indent_style = space
+indent_size = 4
+end_of_line = lf
+charset = utf-8
+
+[{*.bat,*.cmd,gradlew.bat}]
+indent_style = space
+indent_size = 4
+end_of_line = crlf
+# Strictly UTF-8 without BOM (UTF-8 BOM breaks cmd.exe `@echo off`)
+charset = utf-8
+
+[*.ps1]
+indent_style = space
+indent_size = 4
+end_of_line = crlf
+# Windows PowerShell 5.1 requires UTF-8 with BOM to parse CJK string literals
+charset = utf-8-bom

@@ -1,0 +1,28 @@
+# ==============================================================================
+# HFX-Revived Cross-Platform Git Line-Ending Normalization
+# ==============================================================================
+* text=auto
+
+# Workflows, YAML, POSIX shell & Unix Gradle wrapper must always use LF
+*.yml text eol=lf
+*.yaml text eol=lf
+*.sh text eol=lf
+gradlew text eol=lf
+
+# Windows Batch & PowerShell scripts must always use CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+gradlew.bat text eol=crlf
+
+# Binary assets (never alter bytes)
+*.png binary
+*.jpg binary
+*.ico binary
+*.jar binary
+*.apk binary
+*.aab binary
+*.zip binary
+*.so binary
+*.exe binary
+*.dll binary

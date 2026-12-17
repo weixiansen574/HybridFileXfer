@@ -1,0 +1,535 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Version tag to verify/package (SemVer: vX.Y.Z or vX.Y.Z-prerelease)'
+        required: true
+        default: 'v0.0.0-dryrun'
+        type: string
+      dry_run:
+        description: 'Dry-run mode (full verify, build & SHA256SUMS only; do not publish GitHub Release)'
+        required: true
+        default: true
+        type: boolean
+      publish_mode:
+        description: 'Release visibility when dry_run=false (draft recommended for manual review)'
+        required: true
+        default: 'draft'
+        type: choice
+        options:
+          - draft
+          - published
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.version_tag || 'tag' }}
+  cancel-in-progress: false
+
+jobs:
+  verify-gate-linux:
+    name: Release Gate / Linux Full Clean Verify
+    runs-on: ubuntu-latest
+    outputs:
+      version_tag: ${{ steps.meta.outputs.version_tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      is_dry_run: ${{ steps.meta.outputs.is_dry_run }}
+      is_draft: ${{ steps.meta.outputs.is_draft }}
+    steps:
+      - name: Checkout Clean Source
+        uses: actions/checkout@v7
+
+      - name: Resolve & Validate Release Metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+          INPUT_TAG: ${{ inputs.version_tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PUBLISH_MODE: ${{ inputs.publish_mode }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            version_tag="${REF_NAME}"
+            is_dry_run="false"
+            is_draft="true"
+          else
+            version_tag="${INPUT_TAG}"
+            is_dry_run="${INPUT_DRY_RUN}"
+            if [[ "${INPUT_PUBLISH_MODE}" == "published" ]]; then
+              is_draft="false"
+            else
+              is_draft="true"
+            fi
+          fi
+
+          if [[ ! "${version_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid SemVer tag '${version_tag}'. Expected vX.Y.Z or vX.Y.Z-prerelease."
+            exit 1
+          fi
+
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${is_dry_run}" != "true" && "${REF_FULL}" != "refs/heads/main" ]]; then
+            echo "::error::Real releases via workflow_dispatch are only permitted from refs/heads/main (got ${REF_FULL})."
+            exit 1
+          fi
+
+          if [[ "${version_tag}" == *-* ]]; then
+            is_prerelease="true"
+          else
+            is_prerelease="false"
+          fi
+
+          {
+            echo "version_tag=${version_tag}"
+            echo "is_prerelease=${is_prerelease}"
+            echo "is_dry_run=${is_dry_run}"
+            echo "is_draft=${is_draft}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Release metadata resolved: tag=${version_tag}, prerelease=${is_prerelease}, dry_run=${is_dry_run}, draft=${is_draft}"
+
+      - name: Validate Gradle Wrapper Checksum
+        uses: gradle/actions/wrapper-validation@v6
+
+      - name: Static Supply-Chain, Format & Architecture Red-Line Audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/check_format_and_governance.py
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools cmake;3.22.1 ndk;26.1.10909125'
+
+      - name: Full Clean Build & All Unit Tests (Linux)
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew clean :core:test :pc-engine:test :pc-engine:shadowJar :pc-shell:test :pc-shell:shadowJar :android:testDebugUnitTest :android:assembleDebug --no-daemon
+
+  verify-gate-windows:
+    name: Release Gate / Windows Full Clean Verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Clean Source
+        uses: actions/checkout@v7
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Clean Build & Test PC Modules on Windows
+        shell: pwsh
+        run: |
+          .\gradlew.bat clean :core:test :pc-engine:test :pc-engine:shadowJar :pc-shell:test :pc-shell:shadowJar --no-daemon
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clean Build, Format-Check & Self-Verify Win11 Launcher (0-Warn + Style + Toast XML + Job Object)
+        shell: pwsh
+        run: |
+          dotnet build HybridFileXferLauncher\HybridFileXferLauncher.csproj -c Release -warnaserror
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format style HybridFileXferLauncher\HybridFileXferLauncher.csproj --verify-no-changes --no-restore --severity warn --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet format analyzers HybridFileXferLauncher\HybridFileXferLauncher.csproj --verify-no-changes --no-restore --severity warn --verbosity minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = ".\HybridFileXferLauncher\bin\Release\net8.0-windows10.0.19041.0\HybridFileXferLauncher.exe"
+          & $exe --verify-toast-xml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $exe --verify-job-object
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage Verified Win11 Launcher Binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-win11-launcher
+          path: HybridFileXferLauncher/bin/Release/net8.0-windows10.0.19041.0/**
+          retention-days: 1
+
+  verify-gate:
+    name: Release Gate / Verify Gate
+    needs: [verify-gate-linux, verify-gate-windows]
+    runs-on: ubuntu-latest
+    outputs:
+      version_tag: ${{ needs.verify-gate-linux.outputs.version_tag }}
+      is_prerelease: ${{ needs.verify-gate-linux.outputs.is_prerelease }}
+      is_dry_run: ${{ needs.verify-gate-linux.outputs.is_dry_run }}
+      is_draft: ${{ needs.verify-gate-linux.outputs.is_draft }}
+    steps:
+      - name: Confirm Verification Gate Passed
+        shell: bash
+        env:
+          VERSION_TAG: ${{ needs.verify-gate-linux.outputs.version_tag }}
+        run: |
+          echo "Both Linux and Windows clean-room verification gates passed for ${VERSION_TAG}."
+
+  build-and-publish:
+    name: Release / Build & Publish
+    needs: verify-gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Clean Source
+        uses: actions/checkout@v7
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Setup Android SDK, Build-Tools & NDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools build-tools;34.0.0 cmake;3.22.1 ndk;26.1.10909125'
+
+      - name: Download Verified Win11 Launcher Binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: verified-win11-launcher
+          path: staging/launcher
+
+      - name: Build Clean PC Distribution JARs
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew clean :core:jar :pc-engine:jar :pc-engine:shadowJar :pc-shell:shadowJar --no-daemon
+
+      - name: Build & Sign Android APK (Signing Policy Enforced)
+        id: android_pkg
+        shell: bash
+        env:
+          VERSION_TAG: ${{ needs.verify-gate.outputs.version_tag }}
+          IS_PRERELEASE: ${{ needs.verify-gate.outputs.is_prerelease }}
+          IS_DRY_RUN: ${{ needs.verify-gate.outputs.is_dry_run }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p release-dist
+          OUT_APK="release-dist/HFX-Revived-${VERSION_TAG}-android.apk"
+
+          has_signing_secrets=false
+          if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            has_signing_secrets=true
+          fi
+
+          if [[ "${has_signing_secrets}" == "true" ]]; then
+            echo "Android signing secrets detected. Building and signing Release APK..."
+            ./gradlew :android:assembleRelease --no-daemon
+
+            UNSIGNED_APK=$(find HybridFileXfer-Android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+            if [[ -z "${UNSIGNED_APK}" || ! -f "${UNSIGNED_APK}" ]]; then
+              echo "::error::Release APK output not found after :android:assembleRelease."
+              exit 1
+            fi
+
+            KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+            ALIGNED_APK="${RUNNER_TEMP}/android-aligned.apk"
+            KS_PASS_FILE="${RUNNER_TEMP}/ks.pass"
+            KEY_PASS_FILE="${RUNNER_TEMP}/key.pass"
+
+            cleanup() {
+              rm -f "${KEYSTORE_FILE}" "${ALIGNED_APK}" "${KS_PASS_FILE}" "${KEY_PASS_FILE}"
+            }
+            trap cleanup EXIT
+
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
+            chmod 600 "${KEYSTORE_FILE}"
+            printf '%s' "${ANDROID_KEYSTORE_PASSWORD}" > "${KS_PASS_FILE}"
+            printf '%s' "${ANDROID_KEY_PASSWORD}" > "${KEY_PASS_FILE}"
+            chmod 600 "${KS_PASS_FILE}" "${KEY_PASS_FILE}"
+
+            BUILD_TOOLS_DIR=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+            "${BUILD_TOOLS_DIR}/zipalign" -v -p 4 "${UNSIGNED_APK}" "${ALIGNED_APK}"
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
+              --ks "${KEYSTORE_FILE}" \
+              --ks-pass "file:${KS_PASS_FILE}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "file:${KEY_PASS_FILE}" \
+              --out "${OUT_APK}" \
+              "${ALIGNED_APK}"
+            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${OUT_APK}"
+
+            echo "apk_signing_mode=signed-release" >> "${GITHUB_OUTPUT}"
+          else
+            if [[ "${IS_PRERELEASE}" != "true" && "${IS_DRY_RUN}" != "true" ]]; then
+              echo "::error::Stable release tag '${VERSION_TAG}' requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets."
+              echo "::error::Configure signing secrets per docs/GITHUB_GOVERNANCE_SETUP.md before tagging a stable release."
+              exit 1
+            fi
+
+            echo "::warning::Android signing secrets are not configured; falling back to Debug APK for prerelease/dry-run (${VERSION_TAG})."
+            ./gradlew :android:assembleDebug --no-daemon
+
+            DEBUG_APK=$(find HybridFileXfer-Android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+            if [[ -z "${DEBUG_APK}" || ! -f "${DEBUG_APK}" ]]; then
+              echo "::error::Debug APK output not found after :android:assembleDebug."
+              exit 1
+            fi
+            cp "${DEBUG_APK}" "${OUT_APK}"
+            echo "apk_signing_mode=debug-preview" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Package PC Win-x64 Archive & Generate SHA256SUMS.txt
+        shell: bash
+        env:
+          VERSION_TAG: ${{ needs.verify-gate.outputs.version_tag }}
+          IS_PRERELEASE: ${{ needs.verify-gate.outputs.is_prerelease }}
+          APK_SIGNING_MODE: ${{ steps.android_pkg.outputs.apk_signing_mode }}
+          IS_DRY_RUN: ${{ needs.verify-gate.outputs.is_dry_run }}
+          IS_DRAFT: ${{ needs.verify-gate.outputs.is_draft }}
+        run: |
+          set -euo pipefail
+
+          PKG_DIR="HFX-Revived-${VERSION_TAG}-pc-win-x64"
+          rm -rf "staging/${PKG_DIR}"
+          mkdir -p "staging/${PKG_DIR}/launcher"
+
+          cp core/build/libs/core-*.jar "staging/${PKG_DIR}/"
+          cp pc-engine/build/libs/pc-engine-*.jar "staging/${PKG_DIR}/"
+          cp pc-engine/build/libs/hfx-engine-*.jar "staging/${PKG_DIR}/"
+          cp pc-shell/build/libs/hfx-shell-*.jar "staging/${PKG_DIR}/"
+          cp -r scripts/* "staging/${PKG_DIR}/"
+          cp -r staging/launcher/* "staging/${PKG_DIR}/launcher/"
+
+          if [[ ! -f "staging/${PKG_DIR}/launcher/HybridFileXferLauncher.exe" ]]; then
+            echo "::error::Verified HybridFileXferLauncher.exe missing from staging package."
+            exit 1
+          fi
+
+          OUT_ZIP="$(pwd)/release-dist/HFX-Revived-${VERSION_TAG}-pc-win-x64.zip"
+          (
+            cd staging
+            zip -r -9 "${OUT_ZIP}" "${PKG_DIR}"
+          )
+          unzip -t "${OUT_ZIP}" > /dev/null
+
+          (
+            cd release-dist
+            sha256sum \
+              "HFX-Revived-${VERSION_TAG}-android.apk" \
+              "HFX-Revived-${VERSION_TAG}-pc-win-x64.zip" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Render Standardized Release Notes From Template
+        shell: bash
+        env:
+          VERSION_TAG: ${{ needs.verify-gate.outputs.version_tag }}
+          IS_PRERELEASE: ${{ needs.verify-gate.outputs.is_prerelease }}
+          APK_SIGNING_MODE: ${{ steps.android_pkg.outputs.apk_signing_mode }}
+          IS_DRY_RUN: ${{ needs.verify-gate.outputs.is_dry_run }}
+          IS_DRAFT: ${{ needs.verify-gate.outputs.is_draft }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import datetime
+          import hashlib
+          import os
+          import re
+          from pathlib import Path
+
+          version_tag = os.environ["VERSION_TAG"]
+          is_prerelease = os.environ["IS_PRERELEASE"] == "true"
+          apk_signing_mode = os.environ["APK_SIGNING_MODE"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+
+          template_path = Path(
+              ".github/RELEASE_TEMPLATES/PRERELEASE_TEMPLATE.md"
+              if is_prerelease
+              else ".github/RELEASE_TEMPLATES/RELEASE_TEMPLATE.md"
+          )
+          if not template_path.is_file():
+              raise SystemExit(f"Missing required release template: {template_path}")
+
+          proto_src = Path(
+              "core/src/main/java/top/weixiansen574/hybridfilexfer/core/protocol/ProtocolConstants.java"
+          ).read_text(encoding="utf-8")
+          m_proto = re.search(r"VERSION_CODE\s*=\s*(\d+)\s*;", proto_src)
+          m_eng = re.search(r'ENGINE_VERSION\s*=\s*"([^"]+)"\s*;', proto_src)
+          protocol_version = m_proto.group(1) if m_proto else "unknown"
+          engine_version = m_eng.group(1) if m_eng else "unknown"
+
+          if not is_prerelease:
+              channel = "stable"
+          else:
+              suffix = version_tag.split("-", 1)[1].lower()
+              if suffix.startswith("alpha"):
+                  channel = "alpha"
+              elif suffix.startswith("beta"):
+                  channel = "beta"
+              elif suffix.startswith("rc"):
+                  channel = "rc"
+              else:
+                  channel = "preview"
+
+          dist_dir = Path("release-dist")
+          apk_name = f"HFX-Revived-{version_tag}-android.apk"
+          zip_name = f"HFX-Revived-{version_tag}-pc-win-x64.zip"
+          apk_path = dist_dir / apk_name
+          zip_path = dist_dir / zip_name
+          sums_path = dist_dir / "SHA256SUMS.txt"
+
+          def fmt_size(p: Path) -> str:
+              size = p.stat().st_size
+              if size >= 1024 * 1024:
+                  return f"{size / (1024 * 1024):.2f} MiB ({size:,} B)"
+              return f"{size / 1024:.1f} KiB ({size:,} B)"
+
+          def sha256_file(p: Path) -> str:
+              h = hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          if apk_signing_mode == "signed-release":
+              apk_signing_badge = "`Signed Release APK` (`apksigner verify` passed)"
+              apk_signing_notice = ""
+          else:
+              apk_signing_badge = "`Debug Preview APK` (no release keystore configured)"
+              apk_signing_notice = (
+                  "> [!NOTE]\n"
+                  "> **Debug 签名预览版**：本预发布包在尚未配置 `ANDROID_KEYSTORE_*` Secrets 时由云端 CI 显式回退产出 Debug APK，仅供测试验证；"
+                  "正式稳定版 (`vX.Y.Z`) 强门禁要求正式 Release 签名密钥。"
+              )
+
+          highlights_file = Path("docs/releases") / f"{version_tag}.md"
+          if highlights_file.is_file():
+              raw_hl = highlights_file.read_text(encoding="utf-8")
+              raw_hl = re.sub(r"^\s*<!--.*?-->\s*", "", raw_hl, flags=re.S).strip()
+              highlights = raw_hl or "- See auto-generated changelog below."
+          elif is_prerelease:
+              highlights = (
+                  "<!-- TODO(maintainer): Fill concise highlights before publishing Draft Release, "
+                  f"or commit docs/releases/{version_tag}.md prior to tagging -->\n"
+                  "- **Core / Transport**: _Summarize key fixes or experiments in this preview._\n"
+                  "- **Verification Focus**: _List target scenarios/hardware rails to validate._\n"
+                  "- **Known Limitations**: _Document any non-blocking preview caveats._"
+              )
+          else:
+              highlights = (
+                  "<!-- TODO(maintainer): Fill concise release highlights before publishing Draft Release, "
+                  f"or commit docs/releases/{version_tag}.md prior to tagging -->\n"
+                  "- **Breaking Changes / Migration**: _None (or detail migration steps)._\n"
+                  "- **Core / Engine Highlights**: _Summarize major changes since previous stable release._\n"
+                  "- **Desktop & Android**: _Summarize Launcher, CLI, and Android app updates._"
+              )
+
+          now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+          replacements = {
+              "{{VERSION_TAG}}": version_tag,
+              "{{RELEASE_CHANNEL}}": channel,
+              "{{SHORT_SHA}}": sha[:7],
+              "{{COMMIT_URL}}": f"https://github.com/{repo}/commit/{sha}",
+              "{{PROTOCOL_VERSION}}": protocol_version,
+              "{{ENGINE_VERSION}}": engine_version,
+              "{{APK_SIGNING_BADGE}}": apk_signing_badge,
+              "{{APK_SIGNING_NOTICE}}": apk_signing_notice,
+              "{{RELEASE_DATE_UTC}}": now_utc,
+              "{{WORKFLOW_RUN_URL}}": f"https://github.com/{repo}/actions/runs/{run_id}",
+              "{{RELEASE_HIGHLIGHTS}}": highlights,
+              "{{APK_FILENAME}}": apk_name,
+              "{{APK_SIZE_HUMAN}}": fmt_size(apk_path),
+              "{{APK_SHA256}}": sha256_file(apk_path),
+              "{{PC_ZIP_FILENAME}}": zip_name,
+              "{{PC_ZIP_SIZE_HUMAN}}": fmt_size(zip_path),
+              "{{PC_ZIP_SHA256}}": sha256_file(zip_path),
+              "{{SHA256SUMS_CONTENT}}": sums_path.read_text(encoding="utf-8").strip(),
+          }
+
+          rendered = template_path.read_text(encoding="utf-8")
+          for token, value in replacements.items():
+              rendered = rendered.replace(token, value)
+
+          # Collapse excessive blank lines when optional notice block is empty
+          rendered = re.sub(r"\n{3,}", "\n\n", rendered).strip() + "\n"
+
+          unresolved = sorted(set(re.findall(r"\{\{[A-Z0-9_]+\}\}", rendered)))
+          if unresolved:
+              raise SystemExit(f"Unresolved release template tokens detected: {unresolved}")
+
+          out_notes = dist_dir / "RELEASE_NOTES.md"
+          out_notes.write_text(rendered, encoding="utf-8")
+          print(f"Rendered standardized release notes from {template_path} -> {out_notes}")
+          PY
+
+          {
+            echo "### Release Package & Notes Preview (${VERSION_TAG})"
+            echo ""
+            echo "- Dry-run: \`${IS_DRY_RUN}\` | Draft: \`${IS_DRAFT}\` | Pre-release: \`${IS_PRERELEASE}\` | APK Signing: \`${APK_SIGNING_MODE}\`"
+            echo ""
+            cat release-dist/RELEASE_NOTES.md
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Clean-Room Release Bundle Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundle-${{ needs.verify-gate.outputs.version_tag }}
+          path: release-dist/*
+          retention-days: 14
+
+      - name: Publish Controlled GitHub Release (Draft by Default)
+        if: ${{ needs.verify-gate.outputs.is_dry_run != 'true' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.verify-gate.outputs.version_tag }}
+          name: HFX-Revived ${{ needs.verify-gate.outputs.version_tag }}
+          draft: ${{ needs.verify-gate.outputs.is_draft == 'true' }}
+          prerelease: ${{ needs.verify-gate.outputs.is_prerelease == 'true' }}
+          generate_release_notes: true
+          body_path: release-dist/RELEASE_NOTES.md
+          fail_on_unmatched_files: true
+          files: |
+            release-dist/HFX-Revived-${{ needs.verify-gate.outputs.version_tag }}-android.apk
+            release-dist/HFX-Revived-${{ needs.verify-gate.outputs.version_tag }}-pc-win-x64.zip
+            release-dist/SHA256SUMS.txt

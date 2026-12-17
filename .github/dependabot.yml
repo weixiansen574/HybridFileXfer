@@ -1,0 +1,84 @@
+version: 2
+updates:
+  # 1. GitHub Actions workflow dependencies (grouped weekly to avoid PR noise)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 3
+    labels:
+      - "ci/cd"
+      - "area:deps"
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+
+  # 2. Gradle multi-module dependencies (root + core + pc-engine + pc-shell + android)
+  - package-ecosystem: "gradle"
+    directories:
+      - "/"
+      - "/core"
+      - "/pc-engine"
+      - "/pc-shell"
+      - "/HybridFileXfer-Android/app"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    labels:
+      - "area:deps"
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    groups:
+      gradle-plugins:
+        patterns:
+          - "com.android.*"
+          - "com.gradleup.*"
+      androidx-and-android:
+        patterns:
+          - "androidx.*"
+          - "com.google.android.*"
+          - "dev.rikka.shizuku:*"
+          - "io.github.l4digital:*"
+      core-and-pc-runtime:
+        patterns:
+          - "com.google.code.gson:*"
+          - "com.google.zxing:*"
+          - "org.jmdns:*"
+          - "org.slf4j:*"
+          - "org.jetbrains:*"
+      testing:
+        dependency-type: "development"
+        patterns:
+          - "junit:*"
+          - "androidx.test.*"
+
+  # 3. .NET 8 Win11 Toast Launcher NuGet dependencies
+  - package-ecosystem: "nuget"
+    directory: "/HybridFileXferLauncher"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 3
+    labels:
+      - "module:launcher"
+      - "area:deps"
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    groups:
+      dotnet-launcher:
+        patterns:
+          - "*"

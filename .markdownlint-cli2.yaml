@@ -1,0 +1,31 @@
+# markdownlint-cli2 configuration for HFX-Revived governance & technical docs
+# Enforces structural correctness (valid headings, fenced blocks, links, no tabs)
+# while staying ergonomic for bilingual CJK docs, tables, and GitHub Alert callouts.
+config:
+  default: true
+  MD004: false
+  MD007: false
+  MD013: false
+  MD022: false
+  MD024:
+    siblings_only: true
+  MD026: false
+  MD028: false
+  MD029: false
+  MD031: false
+  MD032: false
+  MD033: false
+  MD034: false
+  MD036: false
+  MD040: false
+  MD041: false
+  MD047: false
+  MD051: false
+  MD058: false
+  MD060: false
+
+ignores:
+  - ".gradle/**"
+  - "**/build/**"
+  - "HybridFileXferLauncher/bin/**"
+  - "HybridFileXferLauncher/obj/**"

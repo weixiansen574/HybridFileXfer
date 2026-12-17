@@ -1,0 +1,42 @@
+# yamllint configuration for GitHub Actions workflows & governance YAML files
+extends: default
+
+ignore: |
+  .gradle/
+  build/
+  **/build/
+  HybridFileXferLauncher/bin/
+  HybridFileXferLauncher/obj/
+
+rules:
+  document-start: disable
+  # GitHub Actions workflows routinely contain long `if:` expressions and CLI lines
+  line-length: disable
+  truthy:
+    allowed-values: ['true', 'false']
+    # Required so GitHub Actions top-level `on:` trigger key is not flagged as boolean
+    check-keys: false
+  indentation:
+    spaces: 2
+    indent-sequences: true
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: enable
+  trailing-spaces: enable
+  new-line-at-end-of-file: enable
+  key-duplicates: enable
+  empty-lines:
+    max: 2
+  colons:
+    max-spaces-before: 0
+    max-spaces-after: 1
+  commas:
+    max-spaces-before: 0
+    min-spaces-after: 1
+    max-spaces-after: 1
+  brackets:
+    min-spaces-inside: 0
+    max-spaces-inside: 0
+  braces:
+    min-spaces-inside: 0
+    max-spaces-inside: 1

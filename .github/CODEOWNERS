@@ -1,0 +1,63 @@
+# ==============================================================================
+# HFX-Revived (HybridFileXfer v4+) Module Ownership Boundaries
+# ==============================================================================
+# Each section maps directly to a decoupled architectural boundary.
+# Currently maintained by @Skydomainedge; as contributors join, replace module
+# entries below with dedicated module maintainers/teams without altering paths.
+# ==============================================================================
+
+# Default fallback owner
+* @Skydomainedge
+
+# ------------------------------------------------------------------------------
+# 1. Shared Core Transport & Protocol Contracts (:core - Java 8 strict)
+# ------------------------------------------------------------------------------
+/core/ @Skydomainedge
+/core/src/main/java/top/weixiansen574/hybridfilexfer/core/ipc/ @Skydomainedge
+/core/src/main/java/top/weixiansen574/hybridfilexfer/core/protocol/ @Skydomainedge
+
+# ------------------------------------------------------------------------------
+# 2. PC Headless Engine & Thin CLI Shell (:pc-engine, :pc-shell - Java 17)
+# ------------------------------------------------------------------------------
+/pc-engine/ @Skydomainedge
+/pc-shell/ @Skydomainedge
+
+# ------------------------------------------------------------------------------
+# 3. Windows 11 Native Toast & Job Object Host (C# / .NET 8)
+# ------------------------------------------------------------------------------
+/HybridFileXferLauncher/ @Skydomainedge
+
+# ------------------------------------------------------------------------------
+# 4. Android Module (:android - Headless Engine / AIDL / JNI / UI Shell)
+# ------------------------------------------------------------------------------
+/HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/engine/ @Skydomainedge
+/HybridFileXfer-Android/app/src/test/java/top/weixiansen574/hybridfilexfer/engine/ @Skydomainedge
+/HybridFileXfer-Android/app/src/main/aidl/ @Skydomainedge
+/HybridFileXfer-Android/app/src/main/cpp/ @Skydomainedge
+/HybridFileXfer-Android/ @Skydomainedge
+
+# ------------------------------------------------------------------------------
+# 5. Operational Scripts & Integrity Tools
+# ------------------------------------------------------------------------------
+/scripts/ @Skydomainedge
+/script/ @Skydomainedge
+
+# ------------------------------------------------------------------------------
+# 6. CI/CD, Build System & Engineering Governance
+# ------------------------------------------------------------------------------
+/.github/ @Skydomainedge
+/.editorconfig @Skydomainedge
+/.gitattributes @Skydomainedge
+/.yamllint.yml @Skydomainedge
+/.markdownlint-cli2.yaml @Skydomainedge
+/config/ @Skydomainedge
+/build.gradle @Skydomainedge
+/settings.gradle @Skydomainedge
+/gradle.properties @Skydomainedge
+/gradle/ @Skydomainedge
+/gradlew @Skydomainedge
+/gradlew.bat @Skydomainedge
+/AGENTS.md @Skydomainedge
+/.antigravity/ @Skydomainedge
+/CONTRIBUTING.md @Skydomainedge
+/docs/ @Skydomainedge

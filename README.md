@@ -7,7 +7,7 @@
 通过并行聚合 **USB 内核态虚拟网卡（NCM / RNDIS）**、**现代异步多流 ADB** 与 **6 GHz / 5 GHz Wi-Fi** 等多条异构 I/O 轨道，榨干移动设备与 PC 之间的物理带宽极限。
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE.txt)
-[![CI Build](https://github.com/Skydomainedge/HFX-Revived/actions/workflows/build.yml/badge.svg)](https://github.com/Skydomainedge/HFX-Revived/actions/workflows/build.yml)
+[![CI Build](https://github.com/Skydomainedge/HFX-Revived/actions/workflows/ci.yml/badge.svg)](https://github.com/Skydomainedge/HFX-Revived/actions/workflows/ci.yml)
 [![Protocol](https://img.shields.io/badge/Protocol-HFX%20v400-0ea5e9.svg)](#architecture)
 [![Core Bytecode](https://img.shields.io/badge/Core-Java%208-orange.svg)](#monorepo-structure)
 [![PC Engine](https://img.shields.io/badge/PC%20Engine-Java%2017%2B%20%7C%20.NET%208%20Win11-6366f1.svg)](#quick-start)

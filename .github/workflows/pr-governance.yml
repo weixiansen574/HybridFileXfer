@@ -1,0 +1,163 @@
+name: PR Governance
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  semantic-title:
+    name: PR Governance / Semantic Title
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Enforce Conventional Commits PR Title
+        uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            refactor
+            perf
+            test
+            docs
+            build
+            ci
+            chore
+            revert
+            style
+          scopes: |
+            core
+            pc-engine
+            pc-shell
+            android
+            android-engine
+            android-ui
+            launcher
+            ipc
+            protocol
+            transport
+            discovery
+            adb
+            net
+            scripts
+            ci
+            deps
+            deps-dev
+            docs
+            release
+            governance
+            m[1-9]
+          requireScope: false
+
+  auto-label:
+    name: PR Governance / Auto Label
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Apply Module & Area Labels by Changed Paths
+        uses: actions/labeler@v6
+        with:
+          configuration-path: .github/labeler.yml
+          sync-labels: true
+
+  decoupling-visibility:
+    name: PR Governance / Module Boundary Summary
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Analyze Touched Module Boundaries
+        id: boundary
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            core:
+              - 'core/**'
+            pc_engine:
+              - 'pc-engine/**'
+            pc_shell:
+              - 'pc-shell/**'
+            android_engine:
+              - 'HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/engine/**'
+              - 'HybridFileXfer-Android/app/src/test/java/top/weixiansen574/hybridfilexfer/engine/**'
+            android_ui:
+              - 'HybridFileXfer-Android/**'
+              - '!HybridFileXfer-Android/app/src/main/java/top/weixiansen574/hybridfilexfer/engine/**'
+              - '!HybridFileXfer-Android/app/src/test/java/top/weixiansen574/hybridfilexfer/engine/**'
+            launcher:
+              - 'HybridFileXferLauncher/**'
+            ipc_contract:
+              - 'core/src/main/java/top/weixiansen574/hybridfilexfer/core/ipc/**'
+              - 'core/src/main/java/top/weixiansen574/hybridfilexfer/core/protocol/**'
+              - 'HybridFileXfer-Android/app/src/main/aidl/**'
+            ci_build:
+              - '.github/**'
+              - 'build.gradle'
+              - 'settings.gradle'
+              - 'gradle/**'
+
+      - name: Publish Module Coupling Visibility Summary
+        shell: bash
+        env:
+          T_CORE: ${{ steps.boundary.outputs.core }}
+          T_PC_ENGINE: ${{ steps.boundary.outputs.pc_engine }}
+          T_PC_SHELL: ${{ steps.boundary.outputs.pc_shell }}
+          T_ANDROID_ENGINE: ${{ steps.boundary.outputs.android_engine }}
+          T_ANDROID_UI: ${{ steps.boundary.outputs.android_ui }}
+          T_LAUNCHER: ${{ steps.boundary.outputs.launcher }}
+          T_IPC: ${{ steps.boundary.outputs.ipc_contract }}
+          T_CI: ${{ steps.boundary.outputs.ci_build }}
+        run: |
+          set -euo pipefail
+
+          core_count=0
+          for flag in "${T_CORE}" "${T_PC_ENGINE}" "${T_PC_SHELL}" "${T_ANDROID_ENGINE}" "${T_ANDROID_UI}" "${T_LAUNCHER}"; do
+            if [[ "${flag}" == "true" ]]; then
+              core_count=$((core_count + 1))
+            fi
+          done
+
+          {
+            echo "### Decoupling & Module Impact Report"
+            echo ""
+            echo "| Module / Boundary | Touched |"
+            echo "|---|---|"
+            echo "| \`:core\` | \`${T_CORE}\` |"
+            echo "| \`:pc-engine\` | \`${T_PC_ENGINE}\` |"
+            echo "| \`:pc-shell\` | \`${T_PC_SHELL}\` |"
+            echo "| \`:android (engine)\` | \`${T_ANDROID_ENGINE}\` |"
+            echo "| \`:android (ui/native/other)\` | \`${T_ANDROID_UI}\` |"
+            echo "| \`HybridFileXferLauncher\` | \`${T_LAUNCHER}\` |"
+            echo "| **IPC / Protocol / AIDL Contract** | \`${T_IPC}\` |"
+            echo "| **CI / Build Governance** | \`${T_CI}\` |"
+            echo ""
+            if [[ "${core_count}" -ge 3 ]]; then
+              echo "> [!WARNING]"
+              echo "> This PR modifies **${core_count}** code modules simultaneously. Verify the PR template's decoupling impact assessment carefully before merging."
+            fi
+            if [[ "${T_IPC}" == "true" ]]; then
+              echo "> [!IMPORTANT]"
+              echo "> Cross-end **IPC / Protocol / AIDL contract** files were changed. Confirm backward compatibility across PC and Android."
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
